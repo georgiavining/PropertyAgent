@@ -1,0 +1,107 @@
+# Property search agent configuration
+# Edit this file to change your search criteria
+
+search_criteria:
+  price_min: 200000          # £
+  price_max: 480000          # £
+  price_buffer_pct: 5        # allow ±5% at margins before hard fail
+
+  # Postcode prefixes covering East Midlands (nothing north of Chesterfield)
+  postcode_prefixes:
+    - NG   # Nottingham
+    - DE   # Derby (south of Chesterfield)
+    - LE   # Leicester
+    - CV   # Coventry / Warwickshire edge
+    - PE   # Peterborough / Lincolnshire edge
+    - LN   # Lincoln south
+    - MK   # Milton Keynes edge
+
+  # Hard latitude cut — Chesterfield is ~53.23°N
+  max_latitude: 53.23
+
+  # Residential value threshold (£ per sq ft)
+  min_residential_value_psf: 280
+
+  # Property types to include (used for keyword matching)
+  property_types:
+    - retail
+    - mixed_use
+    - mixed_residential_commercial
+
+  # Minimum yield on purchase price (guide price × 0.75)
+  min_yield_on_purchase: 0.09
+
+  # WAULT below this flags for uplift assessment rather than auto-fail
+  wault_flag_years: 2
+
+# Sources to query each run
+sources:
+  - id: rightmove_commercial
+    name: Rightmove Commercial
+    enabled: true
+    type: url_params
+
+  - id: eg_propertylink
+    name: EG Propertylink
+    enabled: false
+    type: url_params
+
+  - id: allsop
+    name: Allsop Auctions
+    enabled: false
+    type: auction_catalogue
+
+  - id: sdl_auctions
+    name: SDL Property Auctions
+    enabled: false
+    type: auction_catalogue
+
+  - id: acuitus
+    name: Acuitus
+    enabled: false
+    type: auction_catalogue
+
+  - id: iamsold
+    name: iamsold
+    enabled: false          # enable once connector is written
+    type: auction_catalogue
+
+  - id: eig
+    name: EIG Property Auctions
+    enabled: false
+    type: static_html
+
+# LLM routing
+llm:
+  # For connector LLM extraction (listing card parsing)
+  connector_extraction_model: "claude-haiku-4-5-20251001"
+
+  # For classification (Tier 2 residual)
+  classification_model: "local:qwen2.5:7b"
+  classification_endpoint: "http://localhost:11434/v1"
+
+  # For brochure extraction (Tier 3)
+  extraction_model: "claude-haiku-4-5-20251001"
+
+  # For investment narrative (Tier 4)
+  narrative_model: "claude-sonnet-4-6"
+
+  # Escalate to Opus when these conditions are met
+  narrative_escalation_model: "claude-opus-4-6"
+  escalate_on:
+    - listed_grade_I
+    - listed_grade_II_star
+    - wault_under_1_year
+    - leasehold_short_unexpired
+
+# Output
+output:
+  reports_dir: "reports"
+  brochures_dir: "data/brochures"
+  db_path: "data/properties.db"
+
+# Run behaviour
+run:
+  max_results_per_source: 50
+  request_delay_seconds: 1.5    # polite delay between page requests
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"

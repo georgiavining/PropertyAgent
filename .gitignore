@@ -1,0 +1,13 @@
+# Secret files — never commit these
+.env
+
+# Database and downloaded files — too large for git
+data/
+reports/
+
+# Python cache files — auto-generated, not needed
+__pycache__/
+*.pyc
+*.pyo
+
+.vscode/

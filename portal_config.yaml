@@ -1,0 +1,302 @@
+# Portal configuration for GenericNavigator
+# Each portal defines its search URLs, actions, pagination, and brochure access
+# Add new portals here — no Python code required
+
+portals:
+
+  - id: rightmove_commercial
+    name: Rightmove Commercial
+    is_auction: false
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Nottingham
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61227&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Derby
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61208&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Leicester
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61223&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Lincoln
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61224&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Peterborough
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61231&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Northampton
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61229&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Loughborough
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E274&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Mansfield
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61226&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Newark
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61228&maxPrice={max_price}&minPrice={min_price}&index={index}"
+      - name: Melton Mowbray
+        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61225&maxPrice={max_price}&minPrice={min_price}&index={index}"
+
+    actions:
+      - type: wait
+        ms: 2000
+      - type: click
+        selector: "button[id*='cookie'], button[class*='cookie'], text=Accept all"
+        optional: true
+      - type: wait
+        ms: 500
+
+    pagination:
+      type: url
+      url_param: index
+      increment: 24
+      max_pages: 3
+
+    listing_links:
+      selector: "a[href*='/properties/']"
+      base_url: "https://www.rightmove.co.uk"
+
+    brochure:
+      enabled: true
+      click: "[data-test='brochure-button']"
+      skip: "text=Skip to brochure"
+      timeout_ms: 3000
+
+  - id: sdl_auctions
+    name: SDL Property Auctions
+    is_auction: true
+    use_playwright: true
+    max_pages: 5
+
+    search_locations:
+      - name: Commercial
+        url: "https://www.sdlauctions.co.uk/property-auctions/commercial/"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: button
+      next_selector: "a.next, a[rel='next'], text=Next"
+      max_pages: 5
+
+    listing_links:
+      selector: ".property-card a, .lot-item a, article a"
+      base_url: "https://www.sdlauctions.co.uk"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure'], a[href*='legal-pack']"
+
+  - id: allsop
+    name: Allsop Auctions
+    is_auction: true
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Commercial
+        url: "https://auctions.allsop.co.uk/commercial-auction-view"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: button
+      next_selector: "a.next, a[rel='next'], text=Next page"
+      max_pages: 3
+
+    listing_links:
+      selector: ".lot-item a, .property-item a, article a"
+      base_url: "https://auctions.allsop.co.uk"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure']"
+
+  - id: acuitus
+    name: Acuitus
+    is_auction: true
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Commercial
+        url: "https://www.acuitus.co.uk/property-search/?type=sale"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: button
+      next_selector: "a.next, a[rel='next']"
+      max_pages: 3
+
+    listing_links:
+      selector: ".property-item a, .lot a, article a"
+      base_url: "https://www.acuitus.co.uk"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure']"
+
+  - id: bond_wolfe
+    name: Bond Wolfe Auctions
+    is_auction: true
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Commercial
+        url: "https://www.bondwolfe.com/property-auctions-west-midlands/"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: button
+      next_selector: "a.next, a[rel='next']"
+      max_pages: 3
+
+    listing_links:
+      selector: ".property-card a, .lot-item a, article a"
+      base_url: "https://www.bondwolfe.com"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure'], a[href*='legal']"
+
+  - id: pugh_auctions
+    name: Pugh Auctions
+    is_auction: true
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Commercial
+        url: "https://www.pugh-auctions.com/lots/?type=commercial"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: url
+      url_param: page
+      increment: 1
+      max_pages: 3
+
+    listing_links:
+      selector: ".lot-item a, .property a, article a"
+      base_url: "https://www.pugh-auctions.com"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure']"
+
+  - id: loopnet
+    name: LoopNet
+    is_auction: false
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: Nottingham
+        url: "https://www.loopnet.co.uk/search/commercial-real-estate/nottingham-england/for-sale/?sk=bbe7a78f79ae1e00d99e88cfd12b8428"
+      - name: Derby
+        url: "https://www.loopnet.co.uk/search/commercial-real-estate/derby-england/for-sale/"
+      - name: Leicester
+        url: "https://www.loopnet.co.uk/search/commercial-real-estate/leicester-england/for-sale/"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 2000
+
+    pagination:
+      type: button
+      next_selector: "a[aria-label='Next page'], button[aria-label='Next']"
+      max_pages: 3
+
+    listing_links:
+      selector: "a[href*='/listing/']"
+      base_url: "https://www.loopnet.co.uk"
+
+    brochure:
+      enabled: false
+
+  - id: primelocation
+    name: Primelocation Commercial
+    is_auction: false
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: East Midlands
+        url: "https://www.primelocation.com/for-sale/commercial/?q=east+midlands&search_source=commercial"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 2000
+
+    pagination:
+      type: url
+      url_param: pn
+      increment: 1
+      max_pages: 3
+
+    listing_links:
+      selector: "a[href*='/details/']"
+      base_url: "https://www.primelocation.com"
+
+    brochure:
+      enabled: false
+
+  - id: omeeto
+    name: Omeeto
+    is_auction: false
+    use_playwright: true
+    max_pages: 3
+
+    search_locations:
+      - name: East Midlands
+        url: "https://www.omeeto.co.uk/commercial-property-for-sale/?location=east+midlands"
+
+    actions:
+      - type: click
+        selector: "text=Accept, button[class*='cookie']"
+        optional: true
+      - type: wait
+        ms: 1000
+
+    pagination:
+      type: button
+      next_selector: "a.next, a[rel='next']"
+      max_pages: 3
+
+    listing_links:
+      selector: ".property-card a, article a"
+      base_url: "https://www.omeeto.co.uk"
+
+    brochure:
+      enabled: true
+      selector: "a[href$='.pdf'], a[href*='brochure']"

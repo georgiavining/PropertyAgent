@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""
+Property search agent — main entry point.
+
+Usage:
+    python run.py                          # full run, all enabled sources
+    python run.py --sources allsop sdl     # specific sources only
+    python run.py --dry-run                # fetch + T1/T2 only, skip LLM
+    python run.py --since 2025-06-01       # only new listings since date
+    python run.py --report-only RUN_ID     # regenerate report for a past run
+"""
+
+import sys
+import io
+
+if sys.stdout.encoding != 'utf-8':
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+if sys.stderr.encoding != 'utf-8':
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
+import sys
+import logging
+import argparse
+from pathlib import Path
+
+from utils.config import load_config
+from utils.db import (
+    init_schema, create_run, complete_run, fail_run,
+    upsert_sources, mark_source_success, mark_source_error,
+    insert_raw_listing, set_t1_status,
+    insert_enriched, get_t1_passes,
+    insert_extracted, get_t2_passes,
+    insert_score, get_t3_passes,
+    get_shortlist, is_seen_before,
+    get_connection
+)
+from connectors import build_registry, fetch_from_source
+from connectors.base import SearchCriteria
+from pipeline.filter import apply_t1_filters
+from pipeline.enrich import enrich_listing
+from pipeline.extract import extract_listing
+from pipeline.score import calculate_scores, generate_narrative
+from pipeline.report import write_report
+from pipeline.llm import LLMClient
+
+
+# ── Logging setup ─────────────────────────────────────────────────────────────
+
+def setup_logging(verbose: bool = False):
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            logging.FileHandler("data/agent.log", encoding="utf-8"),
+        ]
+    )
+    # Quiet noisy libraries
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("anthropic").setLevel(logging.WARNING)
+    logging.getLogger("pdfminer").setLevel(logging.WARNING)
+
+
+logger = logging.getLogger(__name__)
+
+
+# ── CLI ───────────────────────────────────────────────────────────────────────
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Commercial property search agent")
+    p.add_argument("--sources", nargs="+", metavar="SOURCE_ID",
+                   help="Only run these source IDs (default: all enabled)")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Fetch and filter only — skip LLM calls and brochure downloads")
+    p.add_argument("--skip-seen", action="store_true", default=True,
+                   help="Skip listings already in the database (default: True)")
+    p.add_argument("--report-only", metavar="RUN_ID",
+                   help="Regenerate the report for an existing run ID")
+    p.add_argument("--config", default="config.yaml",
+                   help="Path to config file (default: config.yaml)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p.parse_args()
+
+
+# ── Main pipeline ─────────────────────────────────────────────────────────────
+
+def main():
+    args = parse_args()
+    setup_logging(args.verbose)
+
+    # Load config
+    config = load_config(args.config)
+    db = config.db_path
+
+    # Ensure DB and directories exist
+    init_schema(db)
+    Path(config.brochures_dir).mkdir(parents=True, exist_ok=True)
+    Path(config.reports_dir).mkdir(parents=True, exist_ok=True)
+    Path("data").mkdir(exist_ok=True)
+
+    # Sync sources to DB
+    upsert_sources(db, config.sources)
+
+    # Report-only mode
+    if args.report_only:
+        _regenerate_report(args.report_only, config)
+        return
+
+    # Start run
+    run_id = create_run(db)
+    logger.info(f"{'='*60}")
+    logger.info(f"  Property agent run {run_id} starting")
+    logger.info(f"  Dry run: {args.dry_run}")
+    logger.info(f"{'='*60}")
+
+    # Build connector registry and LLM client
+    llm_client = LLMClient(config) if not args.dry_run else None
+    registry = build_registry(
+        llm_client=llm_client,
+        config=config,
+    )
+    llm_client = LLMClient(config) if not args.dry_run else None
+
+    # Determine which sources to run
+    enabled_sources = [
+        s for s in config.sources
+        if s.get("enabled", True) and (not args.sources or s["id"] in args.sources)
+    ]
+    logger.info(f"Running {len(enabled_sources)} source(s): "
+                f"{[s['id'] for s in enabled_sources]}")
+
+    criteria = SearchCriteria(
+        price_min_pence   = int(config.search_criteria.price_min * 100),
+        price_max_pence   = int(config.search_criteria.price_max * 100),
+        price_buffer_pct  = config.search_criteria.price_buffer_pct,
+        postcode_prefixes = config.search_criteria.postcode_prefixes,
+        property_types    = config.search_criteria.property_types,
+        max_results       = config.max_results_per_source,
+    )
+
+    total_found = 0
+
+    try:
+        # ── FETCH ────────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Fetch ─────────────────────────────────────")
+        for source in enabled_sources:
+            sid = source["id"]
+            logger.info(f"Fetching from {sid}...")
+
+            listings = fetch_from_source(sid, criteria, registry)
+
+            new_count = 0
+            for listing in listings:
+                if args.skip_seen and is_seen_before(db, sid, listing.external_id):
+                    continue
+                listing_id = insert_raw_listing(db, run_id, listing.to_dict())
+                if listing_id:
+                    new_count += 1
+                    total_found += 1
+
+            if listings:
+                mark_source_success(db, sid)
+            else:
+                mark_source_error(db, sid, "No listings returned")
+
+            logger.info(f"  {sid}: {len(listings)} fetched, {new_count} new")
+
+        logger.info(f"Total new listings: {total_found}")
+
+        # ── TIER 1 ───────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Tier 1 filter ─────────────────────────────")
+        conn = get_connection(db)
+        pending = conn.execute(
+            "SELECT * FROM raw_listings WHERE run_id = ? AND t1_status = 'pending'",
+            (run_id,)
+        ).fetchall()
+        conn.close()
+
+        t1_pass = 0
+        for row in pending:
+            listing = dict(row)
+            status, reason = apply_t1_filters(
+                listing,
+                {
+                    "price_min":          config.search_criteria.price_min,
+                    "price_max":          config.search_criteria.price_max,
+                    "price_buffer_pct":   config.search_criteria.price_buffer_pct,
+                    "postcode_prefixes":  config.search_criteria.postcode_prefixes,
+                }
+            )
+            set_t1_status(db, listing["listing_id"], status, reason)
+            if status == "pass":
+                t1_pass += 1
+
+        logger.info(f"Tier 1: {t1_pass}/{len(pending)} passed")
+
+        # ── TIER 2 ───────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Tier 2 enrichment ─────────────────────────")
+        t1_passes = get_t1_passes(db, run_id)
+        t2_pass = 0
+
+        for listing in t1_passes:
+            lid = listing["listing_id"]
+            criteria_dict = {
+                "max_latitude":              config.search_criteria.max_latitude,
+                "min_residential_value_psf": config.search_criteria.min_residential_value_psf,
+            }
+            status, data = enrich_listing(listing, criteria_dict)
+            data["t2_status"] = status
+            insert_enriched(db, run_id, lid, data)
+            if status == "pass":
+                t2_pass += 1
+            else:
+                logger.debug(f"  T2 fail [{lid}]: {data.get('t2_notes')}")
+
+        logger.info(f"Tier 2: {t2_pass}/{len(t1_passes)} passed")
+
+        if args.dry_run:
+            logger.info("\nDry run — stopping before Tier 3 (no LLM calls)")
+            _print_summary(run_id, total_found, len(pending), t1_pass, t2_pass, 0, 0)
+            complete_run(db, run_id, notes="dry-run")
+            return
+
+        # ── TIER 3 ───────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Tier 3 extraction ─────────────────────────")
+        t2_passes = get_t2_passes(db, run_id)
+        t3_pass = 0
+
+        for listing in t2_passes:
+            lid = listing["listing_id"]
+            logger.info(f"  Extracting [{lid}]: {listing.get('title', '')[:60]}")
+
+            status, data = extract_listing(
+                listing,
+                llm_client,
+                config.llm.extraction_model,
+                config.brochures_dir,
+                config.user_agent,
+                config.request_delay_seconds,
+            )
+            data["t3_status"] = status
+            insert_extracted(db, run_id, lid, data)
+            if status == "pass":
+                t3_pass += 1
+            else:
+                logger.info(f"    → T3 fail: {data.get('t3_notes')}")
+
+        logger.info(f"Tier 3: {t3_pass}/{len(t2_passes)} passed")
+
+        # ── TIER 4 ───────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Tier 4 scoring ────────────────────────────")
+        t3_passes = get_t3_passes(db, run_id)
+        shortlisted = 0
+
+        criteria_dict = {
+            "price_min":                 config.search_criteria.price_min,
+            "price_max":                 config.search_criteria.price_max,
+            "min_yield_on_purchase":     config.search_criteria.min_yield_on_purchase,
+            "wault_flag_years":          config.search_criteria.wault_flag_years,
+            "max_latitude":              config.search_criteria.max_latitude,
+            "min_residential_value_psf": config.search_criteria.min_residential_value_psf,
+        }
+
+        for listing in t3_passes:
+            lid = listing["listing_id"]
+            scores = calculate_scores(listing, criteria_dict)
+
+            if scores["recommendation"] in ("pursue", "monitor"):
+                logger.info(f"  Generating narrative [{lid}]: {listing.get('title', '')[:50]}")
+                narrative = generate_narrative(
+                    listing, scores, llm_client,
+                    config.llm.narrative_model,
+                    config.llm.narrative_escalation_model,
+                    config.llm.escalate_on,
+                )
+                scores.update(narrative)
+                shortlisted += 1
+            else:
+                scores["headline"] = "Does not meet criteria"
+
+            insert_score(db, run_id, lid, scores)
+
+        logger.info(f"Tier 4: {shortlisted} shortlisted from {len(t3_passes)}")
+
+        # ── REPORT ───────────────────────────────────────────────────────────
+        logger.info("\n── Stage: Report ────────────────────────────────────")
+        shortlist = get_shortlist(db, run_id)
+
+        stats = {
+            "listings_found":      total_found,
+            "listings_t1_pass":    t1_pass,
+            "listings_t2_pass":    t2_pass,
+            "listings_t3_pass":    t3_pass,
+            "listings_shortlisted": shortlisted,
+        }
+
+        report_path = write_report(shortlist, run_id, stats, config.reports_dir)
+        complete_run(db, run_id)
+
+        _print_summary(run_id, total_found, len(pending), t1_pass, t2_pass, t3_pass, shortlisted)
+        logger.info(f"\n✓ Report: {report_path}\n")
+
+    except KeyboardInterrupt:
+        logger.warning("\nInterrupted by user")
+        fail_run(db, run_id, "Interrupted")
+        sys.exit(1)
+    except Exception as e:
+        logger.exception(f"Run failed: {e}")
+        fail_run(db, run_id, str(e))
+        sys.exit(1)
+
+
+def _print_summary(run_id, found, pending, t1, t2, t3, shortlisted):
+    logger.info(f"""
+{'='*60}
+  Run {run_id} complete
+  {'─'*40}
+  Fetched:      {found}
+  T1 filter:    {t1}/{pending} passed
+  T2 enrich:    {t2}/{t1} passed
+  T3 extract:   {t3}/{t2} passed
+  Shortlisted:  {shortlisted}
+{'='*60}""")
+
+
+def _regenerate_report(run_id: str, config):
+    """Regenerate the markdown report for an existing run."""
+    from utils.db import get_shortlist
+    db = config.db_path
+    conn = get_connection(db)
+    run = conn.execute(
+        "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    conn.close()
+
+    if not run:
+        print(f"Run {run_id} not found in database")
+        sys.exit(1)
+
+    shortlist = get_shortlist(db, run_id)
+    stats = dict(run)
+    report_path = write_report(shortlist, run_id, stats, config.reports_dir)
+    print(f"Report regenerated: {report_path}")
+
+
+if __name__ == "__main__":
+    main()
