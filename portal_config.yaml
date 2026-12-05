@@ -8,29 +8,23 @@ portals:
     name: Rightmove Commercial
     is_auction: false
     use_playwright: true
-    max_pages: 3
+    max_pages: 1
 
     search_locations:
       - name: Nottingham
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61227&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Derby
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61208&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Leicester
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61223&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Lincoln
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61224&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Peterborough
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61231&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Northampton
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61229&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Loughborough
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E274&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Mansfield
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61226&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Newark
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61228&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Melton Mowbray
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61225&maxPrice={max_price}&minPrice={min_price}&index={index}"
+        url: "https://www.rightmove.co.uk/commercial-property-for-sale/find.html?locationIdentifier=REGION%5E1019&radius=0.0&displayPropertyType=commercial&maxPrice={max_price}&minPrice={min_price}&index={index}"
+
+    # The portal ignores price values that aren't preset dropdown options.
+    # The search max rounds UP to the next step and the min rounds DOWN;
+    # above the top step maxPrice is left out, below the bottom minPrice is.
+    # The list has gaps (e.g. 220000–270000), which is fine. Tier 1 still
+    # applies the exact limits from config.yaml.
+    price_steps: [
+      50000, 60000, 70000, 80000, 90000, 100000, 110000, 120000, 125000, 130000,
+      140000, 150000, 160000, 170000, 175000, 180000, 190000, 200000, 210000, 220000,
+      270000, 280000, 290000, 300000, 325000, 350000, 375000, 400000, 425000, 450000,
+      475000, 500000, 550000, 600000, 650000, 700000, 800000, 900000, 1000000,
+    ]
 
     actions:
       - type: wait
@@ -45,7 +39,7 @@ portals:
       type: url
       url_param: index
       increment: 24
-      max_pages: 3
+      max_pages: 1
 
     listing_links:
       selector: "a[href*='/properties/']"

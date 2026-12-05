@@ -31,6 +31,10 @@ search_criteria:
   # Minimum yield on purchase price (guide price × 0.75)
   min_yield_on_purchase: 0.09
 
+  # What to do when VAT is elected (opted to tax): reject | manual_check | allow
+  vat_elected_auction: reject
+  vat_elected_private: manual_check
+
   # WAULT below this flags for uplift assessment rather than auto-fail
   wault_flag_years: 2
 
@@ -86,6 +90,11 @@ llm:
   # For investment narrative (Tier 4)
   narrative_model: "claude-sonnet-4-6"
 
+  # Output cap for every narrative call, the escalation model's included.
+  # A reply that hits it is logged as TRUNCATED and the listing is marked
+  # unassessed in the report.
+  narrative_max_tokens: 4000
+
   # Escalate to Opus when these conditions are met
   narrative_escalation_model: "claude-opus-4-6"
   escalate_on:
@@ -98,10 +107,11 @@ llm:
 output:
   reports_dir: "reports"
   brochures_dir: "data/brochures"
-  db_path: "data/properties.db"
+  db_path: "data/test4.db"
 
 # Run behaviour
 run:
   max_results_per_source: 50
   request_delay_seconds: 1.5    # polite delay between page requests
+  max_listing_page_fetches: 5  # Tier 3 listing-page loads per run (no-brochure listings)
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"

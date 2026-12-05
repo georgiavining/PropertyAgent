@@ -49,6 +49,7 @@ def init_schema(db_path: str) -> None:
             listings_t2_pass INTEGER DEFAULT 0,
             listings_t3_pass INTEGER DEFAULT 0,
             listings_shortlisted INTEGER DEFAULT 0,
+            listings_new    INTEGER,   -- NULL for runs made before this was recorded
             notes           TEXT
         );
 
@@ -62,26 +63,7 @@ def init_schema(db_path: str) -> None:
             last_error_at   TEXT
         );
 
-        CREATE TABLE IF NOT EXISTS raw_listings (
-            listing_id      TEXT PRIMARY KEY,
-            run_id          TEXT NOT NULL REFERENCES runs(run_id),
-            source_id       TEXT NOT NULL REFERENCES sources(source_id),
-            external_id     TEXT,
-            url             TEXT NOT NULL,
-            title           TEXT,
-            description     TEXT,
-            price_pence     INTEGER,
-            price_text      TEXT,
-            postcode        TEXT,
-            address         TEXT,
-            property_type_raw TEXT,
-            is_auction      INTEGER NOT NULL DEFAULT 0,
-            brochure_url    TEXT,
-            fetched_at      TEXT NOT NULL,
-            t1_status       TEXT NOT NULL DEFAULT 'pending',
-            t1_fail_reason  TEXT,
-            UNIQUE(source_id, external_id)
-        );
+        """ + _RAW_LISTINGS_DDL.format(table="raw_listings") + """
 
         CREATE TABLE IF NOT EXISTS enriched_listings (
             listing_id      TEXT PRIMARY KEY REFERENCES raw_listings(listing_id),
@@ -156,10 +138,97 @@ def init_schema(db_path: str) -> None:
             reviewed_at     TEXT
         );
 
-        CREATE INDEX IF NOT EXISTS idx_raw_run ON raw_listings(run_id);
-        CREATE INDEX IF NOT EXISTS idx_raw_source ON raw_listings(source_id);
         CREATE INDEX IF NOT EXISTS idx_scores_rec ON scores(recommendation);
         """)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
+        if "listings_new" not in columns:
+            conn.execute("ALTER TABLE runs ADD COLUMN listings_new INTEGER")
+
+    if _has_old_raw_listings_constraint(db_path):
+        _migrate_raw_listings(db_path)
+
+    with transaction(db_path) as conn:
+        conn.executescript(_RAW_LISTINGS_INDEXES)
+
+
+# One row per listing per run: a listing fetched again in a later run gets a
+# new row (and listing_id), so earlier runs' results are never overwritten.
+_RAW_LISTINGS_DDL = """
+        CREATE TABLE IF NOT EXISTS {table} (
+            listing_id      TEXT PRIMARY KEY,
+            run_id          TEXT NOT NULL REFERENCES runs(run_id),
+            source_id       TEXT NOT NULL REFERENCES sources(source_id),
+            external_id     TEXT,
+            url             TEXT NOT NULL,
+            title           TEXT,
+            description     TEXT,
+            price_pence     INTEGER,
+            price_text      TEXT,
+            postcode        TEXT,
+            address         TEXT,
+            property_type_raw TEXT,
+            is_auction      INTEGER NOT NULL DEFAULT 0,
+            brochure_url    TEXT,
+            fetched_at      TEXT NOT NULL,
+            t1_status       TEXT NOT NULL DEFAULT 'pending',
+            t1_fail_reason  TEXT,
+            UNIQUE(run_id, source_id, external_id)
+        );
+"""
+
+_RAW_LISTINGS_INDEXES = """
+        CREATE INDEX IF NOT EXISTS idx_raw_run ON raw_listings(run_id);
+        CREATE INDEX IF NOT EXISTS idx_raw_source ON raw_listings(source_id);
+        CREATE INDEX IF NOT EXISTS idx_raw_source_ext ON raw_listings(source_id, external_id);
+"""
+
+
+def _has_old_raw_listings_constraint(db_path: str) -> bool:
+    """True if raw_listings still allows only one row per listing across all runs."""
+    conn = get_connection(db_path)
+    try:
+        for idx in conn.execute("PRAGMA index_list(raw_listings)").fetchall():
+            if not idx["unique"] or idx["origin"] != "u":
+                continue
+            cols = [c["name"] for c in conn.execute(f"PRAGMA index_info('{idx['name']}')")]
+            if cols == ["source_id", "external_id"]:
+                return True
+        return False
+    finally:
+        conn.close()
+
+
+def _migrate_raw_listings(db_path: str) -> None:
+    """
+    Rebuild raw_listings with UNIQUE(run_id, source_id, external_id).
+    SQLite cannot drop a constraint in place, so this follows its documented
+    table-rebuild procedure. Every row keeps its listing_id, so links from
+    enriched_listings, extracted_data and scores are unchanged.
+    """
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")   # cannot change inside a transaction
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("DROP TABLE IF EXISTS raw_listings_new")
+            conn.execute(_RAW_LISTINGS_DDL.format(table="raw_listings_new"))
+            old_cols = [r[1] for r in conn.execute("PRAGMA table_info(raw_listings)")]
+            new_cols = {r[1] for r in conn.execute("PRAGMA table_info(raw_listings_new)")}
+            cols = ", ".join(c for c in old_cols if c in new_cols)
+            conn.execute(f"INSERT INTO raw_listings_new ({cols}) SELECT {cols} FROM raw_listings")
+            conn.execute("DROP TABLE raw_listings")
+            conn.execute("ALTER TABLE raw_listings_new RENAME TO raw_listings")
+            problems = [p for p in conn.execute("PRAGMA foreign_key_check").fetchall()
+                        if "raw_listings" in (p[0], p[2])]
+            if problems:
+                raise sqlite3.IntegrityError(
+                    f"raw_listings migration broke {len(problems)} foreign key(s): {problems[:5]}")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
 
 
 # ── Run helpers ──────────────────────────────────────────────────────────────
@@ -174,7 +243,9 @@ def create_run(db_path: str) -> str:
     return run_id
 
 
-def complete_run(db_path: str, run_id: str, notes: str = None) -> None:
+def complete_run(db_path: str, run_id: str, notes: str = None,
+                 listings_new: Optional[int] = None) -> None:
+    """listings_new: listings not seen in any earlier run (left NULL if unknown)."""
     with transaction(db_path) as conn:
         conn.execute("""
             UPDATE runs SET
@@ -184,11 +255,19 @@ def complete_run(db_path: str, run_id: str, notes: str = None) -> None:
                 listings_t1_pass = (SELECT COUNT(*) FROM raw_listings WHERE run_id = ? AND t1_status = 'pass'),
                 listings_t2_pass = (SELECT COUNT(*) FROM enriched_listings WHERE run_id = ? AND t2_status = 'pass'),
                 listings_t3_pass = (SELECT COUNT(*) FROM extracted_data WHERE run_id = ? AND t3_status = 'pass'),
-                listings_shortlisted = (SELECT COUNT(*) FROM scores WHERE run_id = ? AND recommendation != 'pass'),
+                listings_shortlisted = (SELECT COUNT(*) FROM scores WHERE run_id = ? AND recommendation IN ('pursue', 'monitor')),
+                listings_new = ?,
                 notes = ?
             WHERE run_id = ?
         """, (datetime.utcnow().isoformat(), run_id, run_id, run_id,
-              run_id, run_id, notes, run_id))
+              run_id, run_id, listings_new, notes, run_id))
+
+
+def get_run(db_path: str, run_id: str) -> Optional[dict]:
+    conn = get_connection(db_path)
+    row = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def fail_run(db_path: str, run_id: str, error: str) -> None:
@@ -234,14 +313,15 @@ def mark_source_error(db_path: str, source_id: str, error: str) -> None:
 
 def insert_raw_listing(db_path: str, run_id: str, listing: dict) -> Optional[str]:
     """
-    Insert a raw listing. Returns listing_id if inserted, None if duplicate.
-    Duplicate detection is on (source_id, external_id).
+    Insert a raw listing for this run. Returns listing_id if inserted, None if
+    the run already has this (source_id, external_id). The same listing in an
+    earlier run does not count: each run gets its own row.
     """
     listing_id = str(uuid.uuid4())[:12]
     try:
         with transaction(db_path) as conn:
             conn.execute("""
-                    INSERT OR IGNORE INTO raw_listings (
+                INSERT INTO raw_listings (
                     listing_id, run_id, source_id, external_id, url,
                     title, description, price_pence, price_text,
                     postcode, address, property_type_raw,
@@ -259,8 +339,19 @@ def insert_raw_listing(db_path: str, run_id: str, listing: dict) -> Optional[str
                 datetime.utcnow().isoformat()
             ))
         return listing_id
-    except sqlite3.IntegrityError:
-        return None   # duplicate
+    except sqlite3.IntegrityError as e:
+        if "UNIQUE" in str(e) and "raw_listings.run_id" in str(e):
+            return None   # duplicate within this run
+        raise             # e.g. unknown source_id: not a duplicate, don't hide it
+
+
+def mark_listing_auction(db_path: str, listing_id: str) -> None:
+    """Flag a listing as an auction once later stages find auction wording."""
+    with transaction(db_path) as conn:
+        conn.execute(
+            "UPDATE raw_listings SET is_auction = 1 WHERE listing_id = ?",
+            (listing_id,)
+        )
 
 
 def set_t1_status(db_path: str, listing_id: str, status: str, reason: str = None) -> None:
@@ -411,25 +502,27 @@ def get_shortlist(db_path: str, run_id: str) -> list[dict]:
                s.yield_on_guide, s.yield_on_purchase, s.total_score,
                s.recommendation, s.headline, s.opportunity_summary,
                s.key_risks, s.uplift_angles, s.dd_flags, s.narrative,
-               s.wault_flag, s.listed_flag
+               s.wault_flag, s.listed_flag,
+               e.is_listed, e.vat_keyword_flag, s.vat_pass, s.t4_status
         FROM raw_listings r
         JOIN enriched_listings e ON r.listing_id = e.listing_id
         JOIN extracted_data ex ON r.listing_id = ex.listing_id
         JOIN scores s ON r.listing_id = s.listing_id
-        WHERE r.run_id = ? AND s.recommendation IN ('pursue', 'monitor')
-        ORDER BY s.total_score DESC
+        WHERE r.run_id = ? AND s.recommendation IN ('pursue', 'monitor', 'manual_check')
+        ORDER BY (s.recommendation = 'manual_check'), s.total_score DESC
     """, (run_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
-def is_seen_before(db_path: str, source_id: str, external_id: str) -> bool:
-    """Check if we've seen this listing in a previous run."""
+def is_seen_before(db_path: str, source_id: str, external_id: str,
+                   exclude_run_id: str = None) -> bool:
+    """Check if we've seen this listing in a run (other than exclude_run_id)."""
     conn = get_connection(db_path)
     row = conn.execute("""
         SELECT 1 FROM raw_listings
-        WHERE source_id = ? AND external_id = ?
+        WHERE source_id = ? AND external_id = ? AND run_id IS NOT ?
         LIMIT 1
-    """, (source_id, external_id)).fetchone()
+    """, (source_id, external_id, exclude_run_id)).fetchone()
     conn.close()
     return row is not None

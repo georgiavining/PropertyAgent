@@ -8,6 +8,7 @@ import logging
 import re
 
 from connectors.base import RawListing
+from pipeline.llm import LLMTruncatedError
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ class SharedLLMExtractor:
         self.llm = llm_client
         self.model = model
         self.source_id = source_id
+        self.truncated_pages: list[str] = []   # URLs whose extraction was cut off
 
     def extract_listings(self, text: str, url: str) -> list[RawListing]:
         """
@@ -62,11 +64,19 @@ class SharedLLMExtractor:
         prompt = EXTRACTION_PROMPT.format(
             source_id=self.source_id,
             url=url,
-            text=text[:12000],
+            text=text[:30000],
         )
 
         try:
             response = self.llm.extract(prompt, model=self.model)
+        except LLMTruncatedError as e:
+            return self._truncated_page(e, url)
+        except Exception as e:
+            logger.error(f"[extractor] [{self.source_id}] Extraction call FAILED for {url}: "
+                         f"{type(e).__name__}: {e}. No listings taken from this page.")
+            return []
+
+        try:
             logger.debug(f"[extractor] Raw response: {response[:500]}")
             response = re.sub(r"```json|```", "", response).strip()
             items = json.loads(response)
@@ -85,11 +95,31 @@ class SharedLLMExtractor:
             return listings
 
         except json.JSONDecodeError as e:
-            logger.warning(f"[extractor] JSON parse error for {url}: {e}")
+            logger.error(f"[extractor] [{self.source_id}] INVALID JSON for {url}: {e}. "
+                         f"No listings taken from this page.")
             return []
         except Exception as e:
-            logger.warning(f"[extractor] Error for {url}: {e}")
+            logger.error(f"[extractor] [{self.source_id}] Error for {url}: {e}. "
+                         f"No listings taken from this page.")
             return []
+
+    def _truncated_page(self, err: LLMTruncatedError, url: str) -> list[RawListing]:
+        """
+        The reply hit max_tokens, so the JSON array is cut off. Keep the
+        listings that came back complete, record the page, and log an error
+        that says listings may be missing.
+        """
+        self.truncated_pages.append(url)
+        text = re.sub(r"```json|```", "", err.partial_text).strip()
+        items = _complete_array_items(text)
+        listings = [l for l in (self._to_raw_listing(i) for i in items) if l]
+        logger.error(
+            f"[extractor] [{self.source_id}] Results page TRUNCATED: {err.model} hit "
+            f"max_tokens={err.max_tokens} ({len(err.partial_text)} chars) for {url}. "
+            f"Kept {len(listings)} complete listing(s); any further listings on this "
+            f"page are MISSING from this run."
+        )
+        return listings
 
     def _to_raw_listing(self, item: dict) -> RawListing | None:
         """Convert LLM output dict to RawListing dataclass."""
@@ -119,3 +149,22 @@ class SharedLLMExtractor:
         except Exception as e:
             logger.debug(f"[extractor] Failed to convert item: {e}")
             return None
+
+def _complete_array_items(text: str) -> list[dict]:
+    """The objects that are complete at the start of a cut-off JSON array."""
+    decoder = json.JSONDecoder()
+    start = text.find("[")
+    if start < 0:
+        return []
+    items, pos = [], start + 1
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(text) or text[pos] == "]":
+            return items
+        try:
+            item, pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            return items   # the cut-off item
+        if isinstance(item, dict):
+            items.append(item)

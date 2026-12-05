@@ -14,19 +14,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from utils.postcode import lookup as postcode_lookup, is_north_of_chesterfield
+from utils.vat import VAT_ELECTED_KEYWORDS, VAT_CLEAR_KEYWORDS, vat_keyword_scan, vat_rule
 
 logger = logging.getLogger(__name__)
 
-# VAT election keywords for quick scan
-VAT_ELECTED_KEYWORDS = [
-    "opted to tax", "option to tax", "elected for vat",
-    "vat elected", "vat will be charged", "vat is payable",
-    "subject to vat", "plus vat", "+ vat",
-]
-VAT_CLEAR_KEYWORDS = [
-    "no vat", "not subject to vat", "vat exempt",
-    "no option to tax", "vat not applicable",
-]
+# VAT election keywords for quick scan: see utils/vat.py
 
 
 # ── Main enrichment function ─────────────────────────────────────────────────
@@ -83,12 +75,16 @@ def enrich_listing(listing: dict, criteria: dict) -> tuple[str, dict]:
         (listing.get("title") or "") + " " +
         (listing.get("description") or "")
     ).lower()
-    vat_flag = _vat_keyword_scan(combined_text)
+    vat_flag, vat_kw = vat_keyword_scan(combined_text)
     data["vat_keyword_flag"] = vat_flag
 
-    # If auction and VAT elected keyword found — hard fail
+    # Auction with a VAT election keyword: follow the auction VAT rule.
+    # Under manual_check, Tier 4 re-scans the text and sends it to manual check.
     if listing.get("is_auction") and vat_flag == "elected":
-        return "fail", {**data, "t2_notes": "Auction property with VAT election keyword in description"}
+        rule = vat_rule(criteria, is_auction=True)
+        if rule == "reject":
+            return "fail", {**data, "t2_notes": f"Auction property with VAT election keyword in description ('{vat_kw}')"}
+        notes.append(f"VAT election keyword '{vat_kw}' (auction rule: {rule})")
 
     data["t2_notes"] = "; ".join(notes) if notes else None
     return "pass", data
@@ -346,10 +342,4 @@ def _vat_keyword_scan(text: str) -> str:
     """
     Returns 'elected', 'clear', or 'unknown'.
     """
-    for kw in VAT_ELECTED_KEYWORDS:
-        if kw in text:
-            return "elected"
-    for kw in VAT_CLEAR_KEYWORDS:
-        if kw in text:
-            return "clear"
-    return "unknown"
+    return vat_keyword_scan(text)[0]

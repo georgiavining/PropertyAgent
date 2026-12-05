@@ -8,7 +8,9 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.score import NARRATIVE_FAILED
 from utils.prices import format_price
+from utils.vat import as_tristate, togc_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +48,10 @@ def write_report(
 def _header(run_id, date_str, stats, shortlist) -> list[str]:
     pursue  = sum(1 for p in shortlist if p.get("recommendation") == "pursue")
     monitor = sum(1 for p in shortlist if p.get("recommendation") == "monitor")
+    manual  = sum(1 for p in shortlist if p.get("recommendation") == "manual_check")
+    failed  = sum(1 for p in shortlist if _narrative_failed(p))
 
-    return [
+    lines = [
         f"# Property search report — {date_str}",
         "",
         f"**Run ID:** `{run_id}`  ",
@@ -58,33 +62,63 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
         f"| Stage | Count |",
         f"|---|---|",
         f"| Listings found | {stats.get('listings_found', 0)} |",
+    ]
+    # Runs made before new listings were counted have None: say nothing
+    # rather than show a wrong figure.
+    if stats.get("listings_new") is not None:
+        lines.append(f"| — New (not seen in earlier runs) | {stats['listings_new']} |")
+    lines += [
         f"| Passed Tier 1 (price / type / postcode) | {stats.get('listings_t1_pass', 0)} |",
         f"| Passed Tier 2 (geography / listed / EPC) | {stats.get('listings_t2_pass', 0)} |",
         f"| Passed Tier 3 (brochure extraction) | {stats.get('listings_t3_pass', 0)} |",
         f"| **Shortlisted** | **{stats.get('listings_shortlisted', 0)}** |",
         f"| — Pursue | {pursue} |",
         f"| — Monitor | {monitor} |",
+        f"| — Needs manual check | {manual} |",
         "",
+    ]
+    if failed:
+        lines += [
+            f"> ❌ **Automated assessment unavailable for {failed} shortlisted "
+            f"propert{'y' if failed == 1 else 'ies'}** — marked _(unassessed)_ below. "
+            "Their scores, figures and warnings come from structured data; "
+            "review them manually.",
+            "",
+        ]
+    truncated = stats.get("truncated_pages") or []
+    if truncated:
+        lines += [
+            f"> ❌ **{len(truncated)} results page(s) were cut off during extraction** — "
+            "listings on them may be missing from this run:",
+            ">",
+        ]
+        lines += [f"> - {sid}: {url}" for sid, url in truncated]
+        lines.append("")
+    lines += [
         "---",
         "",
         "## Shortlisted properties",
         "",
     ]
+    return lines
 
 
 def _property_section(index: int, prop: dict) -> list[str]:
     rec = prop.get("recommendation", "monitor").upper()
-    rec_emoji = {"PURSUE": "🟢", "MONITOR": "🟡", "PASS": "🔴"}.get(rec, "⚪")
+    rec_emoji = {"PURSUE": "🟢", "MONITOR": "🟡", "MANUAL_CHECK": "🟠", "PASS": "🔴"}.get(rec, "⚪")
 
     yield_pct = _pct(prop.get("yield_on_purchase"))
     yield_guide_pct = _pct(prop.get("yield_on_guide"))
     wault = prop.get("wault_years")
     wault_str = f"{wault:.1f} years" if wault else "Unknown"
 
+    failed = _narrative_failed(prop)
+    unassessed = " (unassessed)" if failed else ""
+
     lines = [
         f"## {index}. {prop.get('title', 'Unknown property')}",
         "",
-        f"**Recommendation: {rec_emoji} {rec}**  ",
+        f"**Recommendation: {rec_emoji} {rec}{unassessed}**  ",
         f"**Score:** {prop.get('total_score', 0):.0f}/100",
         "",
         "### Key facts",
@@ -97,7 +131,7 @@ def _property_section(index: int, prop: dict) -> list[str]:
         f"| Source | {prop.get('source_id', '—')}{' (auction)' if prop.get('is_auction') else ''} |",
         f"| Tenure | {(prop.get('tenure_type') or 'Unknown').replace('_', ' ').title()} |",
         f"| Tenant | {prop.get('tenant_name', 'Vacant / unknown')} |",
-        f"| Passing rent (pa) | {format_price(prop.get('passing_rent_pa') * 100 if prop.get('passing_rent_pa') else None)} |",
+        f"| Passing rent (pa) | {format_price(prop['passing_rent_pa'] * 100) if prop.get('passing_rent_pa') else 'Unknown'} |",
         f"| WAULT | {wault_str} |",
         f"| Yield on guide | {yield_guide_pct} |",
         f"| Yield on purchase (−25%) | {yield_pct} |",
@@ -110,7 +144,20 @@ def _property_section(index: int, prop: dict) -> list[str]:
     ]
 
     # Headline and narrative
-    if prop.get("headline"):
+    if failed:
+        prefix = "Automated assessment unavailable: "
+        headline = prop.get("headline") or ""
+        reason = headline[len(prefix):] if headline.startswith(prefix) else ""
+        lines += [
+            "### Assessment",
+            "",
+            "> ❌ **Automated assessment unavailable**"
+            + (f" ({reason})" if reason else "")
+            + " — the recommendation is from the score alone. Figures and warnings "
+            "here come from structured data; review the listing manually.",
+            "",
+        ]
+    elif prop.get("headline"):
         lines += [
             "### Assessment",
             "",
@@ -158,8 +205,36 @@ def _property_section(index: int, prop: dict) -> list[str]:
             "",
         ]
 
-    # VAT warning for auctions
-    if prop.get("is_auction") and prop.get("vat_pass") is None:
+    # VAT warnings (database values are 1 / 0 / None)
+    vat_elected = as_tristate(prop.get("vat_elected"))
+    vat_keyword = prop.get("is_auction") and prop.get("vat_keyword_flag") == "elected"
+    togc = togc_sentence(prop.get("vat_raw_text") or "")
+    vat_raw = (prop.get("vat_raw_text") or "").strip()
+    if vat_elected is True and togc:
+        lines += [
+            "> ⚠️ **VAT elected — TOGC expected.** The listing says: "
+            f"\"{togc}\" Confirm with the legal pack that the TOGC conditions "
+            "will be met before proceeding.",
+            "",
+        ]
+    elif vat_elected is True:
+        lines += [
+            "> ⚠️ **VAT elected** — confirm VAT treatment before proceeding.",
+            "",
+        ]
+    elif vat_elected is None and as_tristate(prop.get("vat_ambiguous")):
+        lines += [
+            "> ⚠️ **VAT position unclear** — "
+            + (f"the listing says: \"{vat_raw}\" " if vat_raw else "")
+            + "Check the legal pack before proceeding.",
+            "",
+        ]
+    elif vat_keyword:
+        lines += [
+            "> ⚠️ **VAT election wording in listing text** — confirm VAT treatment before bidding at auction.",
+            "",
+        ]
+    elif prop.get("is_auction") and vat_elected is None:
         lines += [
             "> ⚠️ **VAT status unconfirmed** — confirm before bidding at auction.",
             "",
@@ -205,15 +280,23 @@ def _listed_str(prop: dict) -> str:
 
 
 def _vat_str(prop: dict) -> str:
-    elected = prop.get("vat_elected")
+    elected = as_tristate(prop.get("vat_elected"))
     ambig   = prop.get("vat_ambiguous")
     if elected is True:
-        return "Elected ⚠️"
+        togc = togc_sentence(prop.get("vat_raw_text") or "")
+        return "Elected ⚠️ (TOGC expected)" if togc else "Elected ⚠️"
     if elected is False:
         return "Not elected ✓"
     if ambig:
         return "Ambiguous — check legal pack"
     return "Not confirmed"
+
+
+def _narrative_failed(prop: dict) -> bool:
+    if prop.get("t4_status") == NARRATIVE_FAILED:
+        return True
+    # Rows written before t4_status recorded the failure
+    return (prop.get("headline") or "").startswith("Narrative generation failed")
 
 
 def _res_value_str(prop: dict) -> str:
