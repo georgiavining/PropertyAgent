@@ -46,6 +46,7 @@ def write_report(
 def _header(run_id, date_str, stats, shortlist) -> list[str]:
     pursue  = sum(1 for p in shortlist if p.get("recommendation") == "pursue")
     monitor = sum(1 for p in shortlist if p.get("recommendation") == "monitor")
+    manual  = sum(1 for p in shortlist if p.get("recommendation") == "manual_check")
 
     return [
         f"# Property search report — {date_str}",
@@ -64,6 +65,7 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
         f"| **Shortlisted** | **{stats.get('listings_shortlisted', 0)}** |",
         f"| — Pursue | {pursue} |",
         f"| — Monitor | {monitor} |",
+        f"| — Needs manual check | {manual} |",
         "",
         "---",
         "",
@@ -74,7 +76,7 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
 
 def _property_section(index: int, prop: dict) -> list[str]:
     rec = prop.get("recommendation", "monitor").upper()
-    rec_emoji = {"PURSUE": "🟢", "MONITOR": "🟡", "PASS": "🔴"}.get(rec, "⚪")
+    rec_emoji = {"PURSUE": "🟢", "MONITOR": "🟡", "MANUAL_CHECK": "🟠", "PASS": "🔴"}.get(rec, "⚪")
 
     yield_pct = _pct(prop.get("yield_on_purchase"))
     yield_guide_pct = _pct(prop.get("yield_on_guide"))
@@ -97,7 +99,7 @@ def _property_section(index: int, prop: dict) -> list[str]:
         f"| Source | {prop.get('source_id', '—')}{' (auction)' if prop.get('is_auction') else ''} |",
         f"| Tenure | {(prop.get('tenure_type') or 'Unknown').replace('_', ' ').title()} |",
         f"| Tenant | {prop.get('tenant_name', 'Vacant / unknown')} |",
-        f"| Passing rent (pa) | {format_price(prop.get('passing_rent_pa') * 100 if prop.get('passing_rent_pa') else None)} |",
+        f"| Passing rent (pa) | {format_price(prop['passing_rent_pa'] * 100) if prop.get('passing_rent_pa') else 'Unknown'} |",
         f"| WAULT | {wault_str} |",
         f"| Yield on guide | {yield_guide_pct} |",
         f"| Yield on purchase (−25%) | {yield_pct} |",

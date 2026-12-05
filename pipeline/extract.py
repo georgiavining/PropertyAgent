@@ -127,12 +127,11 @@ def extract_listing(
             "t3_notes": "Auction property confirmed VAT elected in brochure"
         }
 
-    # 7 — Location type check
+    # 7 — Location type: flag for review rather than reject
     if data.get("location_type") == "city_centre":
-        return "fail", {
-            **data,
-            "t3_notes": f"Location type '{data['location_type']}' fails filter"
-        }
+        note = "CHECK LOCATION: classified as city_centre"
+        data["t3_notes"] = f"{data['t3_notes']}; {note}" if data.get("t3_notes") else note
+        logger.warning(f"[t3] {listing['listing_id']}: {note}")
 
     return "pass", data
 

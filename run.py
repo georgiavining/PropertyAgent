@@ -289,6 +289,8 @@ def main():
                                    f"scoring says '{scores['recommendation']}'")
                 scores.update(narrative)
                 shortlisted += 1
+            elif scores["recommendation"] == "manual_check":
+                scores["headline"] = "Needs manual check: missing price/rent or city_centre"
             else:
                 scores["headline"] = "Does not meet criteria"
 

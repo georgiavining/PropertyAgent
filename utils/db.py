@@ -184,7 +184,7 @@ def complete_run(db_path: str, run_id: str, notes: str = None) -> None:
                 listings_t1_pass = (SELECT COUNT(*) FROM raw_listings WHERE run_id = ? AND t1_status = 'pass'),
                 listings_t2_pass = (SELECT COUNT(*) FROM enriched_listings WHERE run_id = ? AND t2_status = 'pass'),
                 listings_t3_pass = (SELECT COUNT(*) FROM extracted_data WHERE run_id = ? AND t3_status = 'pass'),
-                listings_shortlisted = (SELECT COUNT(*) FROM scores WHERE run_id = ? AND recommendation != 'pass'),
+                listings_shortlisted = (SELECT COUNT(*) FROM scores WHERE run_id = ? AND recommendation IN ('pursue', 'monitor')),
                 notes = ?
             WHERE run_id = ?
         """, (datetime.utcnow().isoformat(), run_id, run_id, run_id,
@@ -411,13 +411,14 @@ def get_shortlist(db_path: str, run_id: str) -> list[dict]:
                s.yield_on_guide, s.yield_on_purchase, s.total_score,
                s.recommendation, s.headline, s.opportunity_summary,
                s.key_risks, s.uplift_angles, s.dd_flags, s.narrative,
-               s.wault_flag, s.listed_flag
+               s.wault_flag, s.listed_flag,
+               e.is_listed, s.vat_pass
         FROM raw_listings r
         JOIN enriched_listings e ON r.listing_id = e.listing_id
         JOIN extracted_data ex ON r.listing_id = ex.listing_id
         JOIN scores s ON r.listing_id = s.listing_id
-        WHERE r.run_id = ? AND s.recommendation IN ('pursue', 'monitor')
-        ORDER BY s.total_score DESC
+        WHERE r.run_id = ? AND s.recommendation IN ('pursue', 'monitor', 'manual_check')
+        ORDER BY (s.recommendation = 'manual_check'), s.total_score DESC
     """, (run_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]

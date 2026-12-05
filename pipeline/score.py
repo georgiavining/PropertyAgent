@@ -36,7 +36,11 @@ RESPONSE FORMAT: Return valid JSON only — no preamble, no markdown.
   "uplift_angles": ["<angle 1>"],
   "dd_flags": ["<flag 1>", "<flag 2>"],
   "narrative": "<full paragraph for briefing pack>"
-}"""
+}
+
+Use only the facts supplied. If something is unknown, say so. Do not
+add claims about local demand, history or planning.
+"""
  
  
 # ── Scoring ───────────────────────────────────────────────────────────────────
@@ -103,7 +107,6 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
     hard_fails = [
         scores["geography_pass"] is False,
         scores["vat_pass"]       is False,
-        scores["location_pass"]  is False,
         scores["residential_value_pass"] is False,
     ]
  
@@ -151,6 +154,12 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
         scores["recommendation"] = "monitor"
     else:
         scores["recommendation"] = "pass"
+
+    # Too little data, or doubtful location: a person decides
+    if scores["recommendation"] != "pass" and (
+        not price or not rent or not scores["location_pass"]
+    ):
+        scores["recommendation"] = "manual_check"
  
     scores["t4_status"] = "scored"
     return scores
