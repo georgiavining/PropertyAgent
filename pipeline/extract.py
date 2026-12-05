@@ -14,10 +14,22 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable
 
-from pipeline.llm import LLMTruncatedError
+from pipeline.llm import LLMRefusalError, LLMTruncatedError
 from utils.vat import as_tristate, togc_sentence, vat_action, vat_text_check
 
 logger = logging.getLogger(__name__)
+
+# t3_status for a listing whose model call failed or gave nothing usable.
+# Code checks still ran; Tier 4 sends it to manual check (or rejects it).
+MODEL_FAILED = "model_failed"
+
+
+class ExtractionModelError(Exception):
+    """The extraction model call failed, or its reply had nothing usable."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
 
 # Extraction prompt — returned as JSON
 EXTRACTION_PROMPT = """You are extracting structured data from a UK commercial property sales brochure.
@@ -140,20 +152,26 @@ def extract_listing(
     quick_data = _quick_keyword_extract(text, listing)
     data.update(quick_data)
 
-    # 5 — LLM extraction
+    # 5 — LLM extraction. If it fails, the code checks below still run, but
+    # the listing can't pass Tier 3: it ends as model_failed.
+    model_error = None
+    data["extraction_model"] = extraction_model
     try:
         extracted = _llm_extract(text, llm_client, extraction_model, listing.get("listing_id"))
         truncated = extracted.pop("extraction_truncated", False)
         data.update(extracted)
         if truncated:
             _add_note(data, "LLM extraction truncated at token limit")
-        data["extraction_model"] = extraction_model
         data["extraction_confidence"] = extracted.get("confidence", "low")
-    except Exception as e:
-        logger.warning(f"[t3] LLM extraction failed for {listing['listing_id']}: {e}")
-        data["extraction_model"] = extraction_model
+    except ExtractionModelError as e:
+        model_error = e.reason
+    except Exception as e:   # anything unexpected in parsing counts as a failure too
+        model_error = f"extraction error: {type(e).__name__}: {e}"
+    if model_error:
+        logger.error(f"[t3] [{listing['listing_id']}] Extraction model FAILED: {model_error}")
         data["extraction_confidence"] = "low"
-        _add_note(data, f"LLM extraction failed: {e}")
+        data["extraction_error"] = model_error
+        _add_note(data, f"LLM extraction failed: {model_error}")
 
     # 5b — Passing rent must be rent paid under an existing lease
     _guard_passing_rent(data, text, listing.get("listing_id"))
@@ -170,6 +188,7 @@ def extract_listing(
     if action == "reject":
         _add_note(data, f"{sale} property confirmed VAT elected in brochure")
         return "fail", data
+    status = MODEL_FAILED if model_error else "pass"
     if action == "manual_check":
         _add_note(data, f"{sale} property VAT elected — manual check")
 
@@ -179,7 +198,7 @@ def extract_listing(
         _add_note(data, note)
         logger.warning(f"[t3] {listing['listing_id']}: {note}")
 
-    return "pass", data
+    return status, data
 
 
 # ── Listing page, auction and passing-rent checks ────────────────────────────
@@ -628,7 +647,12 @@ def _quick_keyword_extract(text: str, listing: dict) -> dict:
 # ── LLM extraction ────────────────────────────────────────────────────────────
 
 def _llm_extract(text: str, llm_client, model: str, listing_id: str | None = None) -> dict:
-    """Call the LLM and parse the JSON response."""
+    """
+    Call the LLM and parse the JSON response.
+    Raises ExtractionModelError when the call fails or the reply has no
+    usable field. A truncated reply that still yields fields is returned with
+    extraction_truncated set.
+    """
     prompt = EXTRACTION_PROMPT.format(brochure_text=text[:10000])
     logger.debug(f"[t3] Sending {len(prompt)} chars to LLM")
 
@@ -642,19 +666,47 @@ def _llm_extract(text: str, llm_client, model: str, listing_id: str | None = Non
         )
         clean = re.sub(r"```(?:json)?", "", e.partial_text).strip()
         data = _partial_json_extract(clean)
+        if not _has_fields(data):
+            raise ExtractionModelError(
+                "reply truncated at token limit with no usable fields") from e
         data["extraction_truncated"] = True
         return data
+    except LLMRefusalError as e:
+        raise ExtractionModelError(
+            f"model declined the request (category={e.category})") from e
+    except Exception as e:
+        raise ExtractionModelError(f"model call failed: {type(e).__name__}: {e}") from e
+
+    response = response or ""
     logger.debug(f"[t3] LLM response ({len(response)} chars): {response}")
 
     # Strip markdown fences if present
     clean = re.sub(r"```(?:json)?", "", response).strip()
+    if not clean:
+        raise ExtractionModelError("model returned an empty reply")
 
     try:
-        return json.loads(clean)
+        parsed = json.loads(clean)
     except json.JSONDecodeError as e:
         logger.warning(f"[t3] JSON parse failed: {e}\nResponse: {clean[:200]}")
         # Try to extract partial data
-        return _partial_json_extract(clean)
+        data = _partial_json_extract(clean)
+        if not _has_fields(data):
+            raise ExtractionModelError(
+                f"model reply is not valid JSON and has no usable fields "
+                f"(starts {clean[:60]!r})")
+        return data
+    if not isinstance(parsed, dict):
+        raise ExtractionModelError(
+            f"model reply is JSON {type(parsed).__name__}, not an object")
+    if not parsed:
+        raise ExtractionModelError("model reply is an empty JSON object")
+    return parsed
+
+
+def _has_fields(data: dict) -> bool:
+    """True if partial extraction recovered anything beyond its default confidence."""
+    return any(k != "confidence" for k in data)
 
 
 def _partial_json_extract(text: str) -> dict:

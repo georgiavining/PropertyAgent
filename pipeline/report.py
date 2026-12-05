@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.extract import MODEL_FAILED
 from pipeline.score import NARRATIVE_FAILED
 from utils.prices import format_price
 from utils.vat import as_tristate, togc_sentence
@@ -50,6 +51,10 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
     monitor = sum(1 for p in shortlist if p.get("recommendation") == "monitor")
     manual  = sum(1 for p in shortlist if p.get("recommendation") == "manual_check")
     failed  = sum(1 for p in shortlist if _narrative_failed(p))
+    # From the run's own count when there is one; --report-only uses the shortlist
+    extract_failed = stats.get("extractions_failed")
+    if extract_failed is None:
+        extract_failed = sum(1 for p in shortlist if p.get("t3_status") == MODEL_FAILED)
 
     lines = [
         f"# Property search report — {date_str}",
@@ -71,6 +76,10 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
         f"| Passed Tier 1 (price / type / postcode) | {stats.get('listings_t1_pass', 0)} |",
         f"| Passed Tier 2 (geography / listed / EPC) | {stats.get('listings_t2_pass', 0)} |",
         f"| Passed Tier 3 (brochure extraction) | {stats.get('listings_t3_pass', 0)} |",
+    ]
+    if extract_failed:
+        lines.append(f"| — Tier 3 model call failed (sent to manual check) | {extract_failed} |")
+    lines += [
         f"| **Shortlisted** | **{stats.get('listings_shortlisted', 0)}** |",
         f"| — Pursue | {pursue} |",
         f"| — Monitor | {monitor} |",
@@ -83,6 +92,14 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
             f"propert{'y' if failed == 1 else 'ies'}** — marked _(unassessed)_ below. "
             "Their scores, figures and warnings come from structured data; "
             "review them manually.",
+            "",
+        ]
+    if extract_failed:
+        lines += [
+            f"> ❌ **Extraction model call failed for {extract_failed} "
+            f"propert{'y' if extract_failed == 1 else 'ies'}** — sent to manual check "
+            "(or rejected by a code check); the reason is given under each. "
+            "They will be extracted again on the next run.",
             "",
         ]
     truncated = stats.get("truncated_pages") or []
@@ -113,7 +130,8 @@ def _property_section(index: int, prop: dict) -> list[str]:
     wault_str = f"{wault:.1f} years" if wault else "Unknown"
 
     failed = _narrative_failed(prop)
-    unassessed = " (unassessed)" if failed else ""
+    extract_error = prop.get("extraction_error") if prop.get("t3_status") == MODEL_FAILED else None
+    unassessed = " (unassessed)" if failed or extract_error else ""
 
     lines = [
         f"## {index}. {prop.get('title', 'Unknown property')}",
@@ -144,7 +162,16 @@ def _property_section(index: int, prop: dict) -> list[str]:
     ]
 
     # Headline and narrative
-    if failed:
+    if extract_error:
+        lines += [
+            "### Assessment",
+            "",
+            f"> ❌ **Extraction model call failed** ({extract_error}) — lease, rent "
+            "and tenant figures were not extracted. VAT, auction and other code "
+            "checks still ran. Review the listing manually.",
+            "",
+        ]
+    elif failed:
         prefix = "Automated assessment unavailable: "
         headline = prop.get("headline") or ""
         reason = headline[len(prefix):] if headline.startswith(prefix) else ""

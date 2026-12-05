@@ -40,8 +40,10 @@ from connectors import build_registry, fetch_from_source
 from connectors.base import SearchCriteria
 from pipeline.filter import apply_t1_filters
 from pipeline.enrich import enrich_listing
-from pipeline.extract import extract_listing, ListingPageFetcher
-from pipeline.tiers import apply_narrative, record_t3_result, manual_check_headline
+from pipeline.extract import MODEL_FAILED, extract_listing, ListingPageFetcher
+from pipeline.tiers import (
+    T3ModelCalls, apply_narrative, record_t3_result, manual_check_headline,
+)
 from pipeline.score import NARRATIVE_FAILED, calculate_scores, generate_narrative
 from pipeline.report import write_report
 from pipeline.llm import LLMClient
@@ -240,6 +242,7 @@ def main():
         logger.info("\n── Stage: Tier 3 extraction ─────────────────────────")
         t2_passes = get_t2_passes(db, run_id)
         t3_pass = 0
+        model_calls = T3ModelCalls()
         page_loads = ListingPageFetcher(
             delay=config.request_delay_seconds,
             max_fetches=config.max_listing_page_fetches,
@@ -264,12 +267,21 @@ def main():
                 criteria=tier_criteria,
             )
             record_t3_result(db, run_id, listing, status, data)
+            model_calls.add(data)
             if status == "pass":
                 t3_pass += 1
+            elif status == MODEL_FAILED:
+                logger.info(f"    → T3 model failed, will need manual check: "
+                            f"{data.get('extraction_error')}")
             else:
                 logger.info(f"    → T3 fail: {data.get('t3_notes')}")
 
         logger.info(f"Tier 3: {t3_pass}/{len(t2_passes)} passed")
+        if model_calls.failures:
+            logger.error(f"Tier 3: extraction model failed for {model_calls.failures} of "
+                         f"{model_calls.calls} listing(s) — sent to manual check, "
+                         f"retried next run. First error: {model_calls.first_error}")
+        model_calls.raise_if_all_failed()
 
         # ── TIER 4 ───────────────────────────────────────────────────────────
         logger.info("\n── Stage: Tier 4 scoring ────────────────────────────")
@@ -318,6 +330,7 @@ def main():
             "listings_t3_pass":     t3_pass,
             "listings_shortlisted": shortlisted,
             "narratives_failed":    narratives_failed,
+            "extractions_failed":   model_calls.failures,
             "truncated_pages":      truncated_pages,
         }
 

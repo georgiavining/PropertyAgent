@@ -4,6 +4,7 @@ without importing run.py.
 """
 
 import logging
+from dataclasses import dataclass
 
 from utils.db import insert_extracted, mark_listing_auction
 
@@ -21,6 +22,35 @@ def record_t3_result(db: str, run_id: str, listing: dict, status: str, data: dic
         logger.info("    → Marked as auction from listing text")
     data["t3_status"] = status
     insert_extracted(db, run_id, lid, data)
+
+
+@dataclass
+class T3ModelCalls:
+    """Counts Tier 3 extraction model calls in a run, to catch a run where all fail."""
+    calls: int = 0
+    failures: int = 0
+    first_error: str | None = None
+
+    def add(self, data: dict) -> None:
+        """Count one extract_listing result. Listings that never reached the model don't count."""
+        if not data.get("extraction_model"):
+            return
+        self.calls += 1
+        error = data.get("extraction_error")
+        if error:
+            self.failures += 1
+            if self.first_error is None:
+                self.first_error = error
+
+    def raise_if_all_failed(self) -> None:
+        """Raise RuntimeError if at least one call was made and every one failed."""
+        if self.calls and self.failures == self.calls:
+            raise RuntimeError(
+                f"Tier 3: all {self.calls} extraction model call(s) failed. "
+                f"First error: {self.first_error}. "
+                f"Check ANTHROPIC_API_KEY and llm.extraction_model in config.yaml. "
+                f"These listings will be retried on the next run."
+            )
 
 
 def manual_check_headline(scores: dict) -> str:
