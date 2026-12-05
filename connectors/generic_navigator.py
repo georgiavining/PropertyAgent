@@ -26,6 +26,35 @@ def load_portal_configs() -> list[dict]:
     return data.get("portals", [])
 
 
+def snap_price(value: int, steps: list[int], direction: str) -> int | None:
+    """
+    Snap a price (£) to the portal's preset steps.
+    direction "up":   smallest step >= value, or None if value is above the top step.
+    direction "down": largest step <= value, or None if value is below the bottom step.
+    """
+    ordered = sorted(int(s) for s in steps)
+    if direction == "up":
+        return next((s for s in ordered if s >= value), None)
+    if direction == "down":
+        return next((s for s in reversed(ordered) if s <= value), None)
+    raise ValueError(f"direction must be 'up' or 'down', not {direction!r}")
+
+
+def _drop_query_param(url_template: str, placeholder: str) -> str:
+    """
+    Remove the `name={placeholder}` pair from a URL template's query string,
+    keeping the ? and & separators valid wherever the pair sits.
+    """
+    token = "{" + placeholder + "}"
+    # Middle or last: "&name={ph}" — drop with its leading &
+    url, n = re.subn(r"&[^&?=#]+=" + re.escape(token), "", url_template)
+    if n:
+        return url
+    # First: "?name={ph}&rest" -> "?rest", or "?name={ph}" alone -> ""
+    url = re.sub(r"\?[^&?=#]+=" + re.escape(token) + r"&", "?", url_template)
+    return re.sub(r"\?[^&?=#]+=" + re.escape(token) + r"(?=#|$)", "", url)
+
+
 def get_portal_config(portal_id: str) -> dict | None:
     """Get config for a specific portal by ID."""
     for portal in load_portal_configs():
@@ -46,6 +75,7 @@ class GenericNavigator(BaseNavigator):
         self.delay = delay
         self.source_id = portal_config["id"]
         self.last_error = None   # why the last fetch_listing_page returned None
+        self._price_logged = set()   # templates whose price search was logged
 
     def fetch_results_pages(self, criteria: SearchCriteria) -> list[tuple[str, str]]:
         return asyncio.run(self._fetch_all(criteria))
@@ -232,9 +262,11 @@ class GenericNavigator(BaseNavigator):
 
         index_value = page_num * increment
 
+        min_price, max_price, url_template = self._search_prices(url_template, criteria)
+
         url = url_template.format(
-            min_price=criteria.price_min_with_buffer // 100,
-            max_price=criteria.price_max_with_buffer // 100,
+            min_price=min_price,
+            max_price=max_price,
             index=index_value,
             page=page_num + 1,
         )
@@ -246,3 +278,42 @@ class GenericNavigator(BaseNavigator):
                 url = f"{url}{sep}{url_param}={index_value}"
 
         return url
+
+    def _search_prices(
+        self, url_template: str, criteria: SearchCriteria
+    ) -> tuple[int | None, int | None, str]:
+        """
+        Price values to put in the search URL, and the template with any
+        price parameter dropped. With price_steps, max rounds up and min rounds
+        down to a preset; a value outside the steps drops its parameter.
+        Without price_steps, the buffered values are used as they are.
+        """
+        req_min = criteria.price_min_with_buffer // 100
+        req_max = criteria.price_max_with_buffer // 100
+        steps = self.config.get("price_steps")
+        original = url_template
+
+        if not steps:
+            min_price, max_price = req_min, req_max
+            note = " (no price_steps, exact)"
+        else:
+            min_price = snap_price(req_min, steps, "down")
+            max_price = snap_price(req_max, steps, "up")
+            if min_price is None:
+                url_template = _drop_query_param(url_template, "min_price")
+            if max_price is None:
+                url_template = _drop_query_param(url_template, "max_price")
+            note = ""
+
+        # Log once per search location (template), not once per page
+        uses_price = "{min_price}" in original or "{max_price}" in original
+        if uses_price and original not in self._price_logged:
+            self._price_logged.add(original)
+            shown = lambda v: "omitted" if v is None else str(v)
+            logger.info(
+                f"[{self.source_id}] Price search: requested "
+                f"£{req_min:,}–£{req_max:,} → URL minPrice={shown(min_price)}, "
+                f"maxPrice={shown(max_price)}{note}"
+            )
+
+        return min_price, max_price, url_template
