@@ -24,13 +24,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from utils.config import load_config
+from utils.config import load_config, criteria_dict
 from utils.db import (
     init_schema, create_run, complete_run, fail_run,
     upsert_sources, mark_source_success, mark_source_error,
-    insert_raw_listing, set_t1_status, mark_listing_auction,
+    insert_raw_listing, set_t1_status,
     insert_enriched, get_t1_passes,
-    insert_extracted, get_t2_passes,
+    get_t2_passes,
     insert_score, get_t3_passes,
     get_shortlist, is_seen_before,
     get_connection
@@ -40,6 +40,7 @@ from connectors.base import SearchCriteria
 from pipeline.filter import apply_t1_filters
 from pipeline.enrich import enrich_listing
 from pipeline.extract import extract_listing, ListingPageFetcher
+from pipeline.tiers import record_t3_result, manual_check_headline
 from pipeline.score import calculate_scores, generate_narrative
 from pipeline.report import write_report
 from pipeline.llm import LLMClient
@@ -204,6 +205,9 @@ def main():
 
         logger.info(f"Tier 1: {t1_pass}/{len(pending)} passed")
 
+        # One criteria dict for Tiers 2–4; pipeline code reads rules only from it
+        tier_criteria = criteria_dict(config.search_criteria)
+
         # ── TIER 2 ───────────────────────────────────────────────────────────
         logger.info("\n── Stage: Tier 2 enrichment ─────────────────────────")
         t1_passes = get_t1_passes(db, run_id)
@@ -211,11 +215,7 @@ def main():
 
         for listing in t1_passes:
             lid = listing["listing_id"]
-            criteria_dict = {
-                "max_latitude":              config.search_criteria.max_latitude,
-                "min_residential_value_psf": config.search_criteria.min_residential_value_psf,
-            }
-            status, data = enrich_listing(listing, criteria_dict)
+            status, data = enrich_listing(listing, tier_criteria)
             data["t2_status"] = status
             insert_enriched(db, run_id, lid, data)
             if status == "pass":
@@ -256,12 +256,9 @@ def main():
                 config.user_agent,
                 config.request_delay_seconds,
                 listing_page_fetcher=page_fetcher,
+                criteria=tier_criteria,
             )
-            if data.get("is_auction") and not listing.get("is_auction"):
-                mark_listing_auction(db, lid)
-                logger.info(f"    → Marked as auction from listing text")
-            data["t3_status"] = status
-            insert_extracted(db, run_id, lid, data)
+            record_t3_result(db, run_id, listing, status, data)
             if status == "pass":
                 t3_pass += 1
             else:
@@ -274,18 +271,9 @@ def main():
         t3_passes = get_t3_passes(db, run_id)
         shortlisted = 0
 
-        criteria_dict = {
-            "price_min":                 config.search_criteria.price_min,
-            "price_max":                 config.search_criteria.price_max,
-            "min_yield_on_purchase":     config.search_criteria.min_yield_on_purchase,
-            "wault_flag_years":          config.search_criteria.wault_flag_years,
-            "max_latitude":              config.search_criteria.max_latitude,
-            "min_residential_value_psf": config.search_criteria.min_residential_value_psf,
-        }
-
         for listing in t3_passes:
             lid = listing["listing_id"]
-            scores = calculate_scores(listing, criteria_dict)
+            scores = calculate_scores(listing, tier_criteria)
 
             if scores["recommendation"] in ("pursue", "monitor"):
                 logger.info(f"  Generating narrative [{lid}]: {(listing.get('title') or '')[:50]}")
@@ -302,7 +290,7 @@ def main():
                 scores.update(narrative)
                 shortlisted += 1
             elif scores["recommendation"] == "manual_check":
-                scores["headline"] = "Needs manual check: missing price/rent or city_centre"
+                scores["headline"] = manual_check_headline(scores)
             else:
                 scores["headline"] = "Does not meet criteria"
 

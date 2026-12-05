@@ -6,6 +6,8 @@ generate_narrative() is the one LLM call that does actual reasoning.
  
 import json
 import logging
+
+from utils.vat import as_tristate, listing_vat_keyword, vat_action, vat_rule
  
 logger = logging.getLogger(__name__)
  
@@ -75,15 +77,32 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
     max_lat = criteria.get("max_latitude", 53.23)
     scores["geography_pass"] = (lat is None) or (lat <= max_lat)
  
-    # — VAT
-    vat_elected = record.get("vat_elected")
+    # — VAT: the configured rule for this sale type decides (see utils/vat.py).
+    # Database values arrive as 1 / 0 / None, so normalise first.
+    vat_elected = as_tristate(record.get("vat_elected"))
     is_auction  = bool(record.get("is_auction"))
-    if is_auction and vat_elected is True:
+    vat_reason  = None
+    action = vat_action(criteria, is_auction, vat_elected)
+    if action is not None:
+        vat_reason = f"VAT elected ({'auction' if is_auction else 'private treaty'})"
+    elif is_auction:
+        # Tier 2 found VAT election wording in the auction listing text, but
+        # extraction did not confirm it: the auction rule still applies.
+        keyword = listing_vat_keyword(record)
+        if keyword:
+            action = vat_rule(criteria, is_auction=True)
+            vat_reason = f"VAT keyword '{keyword}' in auction listing text"
+
+    if action == "reject":
         scores["vat_pass"] = False
+    elif action == "manual_check":
+        scores["vat_pass"] = None   # a person decides
+    elif action == "allow":
+        scores["vat_pass"] = True
     elif vat_elected is None:
         scores["vat_pass"] = None   # unknown
     else:
-        scores["vat_pass"] = not vat_elected
+        scores["vat_pass"] = True   # not elected
  
     # — WAULT flag
     wault = record.get("wault_years")
@@ -114,6 +133,7 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
         scores["total_score"]   = 0.0
         scores["recommendation"] = "pass"
         scores["t4_status"]     = "failed_hard_check"
+        scores["manual_check_reasons"] = []
         return scores
  
     # — Numeric score (0–100)
@@ -141,8 +161,8 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
     if scores["listed_flag"]:
         score -= 5   # slight penalty — adds complexity/cost
  
-    # VAT unknown on auction — penalise
-    if is_auction and scores["vat_pass"] is None:
+    # VAT unknown on auction — penalise (not when a VAT rule already applies)
+    if is_auction and vat_elected is None and action is None:
         score -= 10
  
     scores["total_score"] = round(max(0, min(100, score)), 1)
@@ -155,10 +175,18 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
     else:
         scores["recommendation"] = "pass"
 
-    # Too little data, or doubtful location: a person decides
-    if scores["recommendation"] != "pass" and (
-        not price or not rent or not scores["location_pass"]
-    ):
+    # Too little data, doubtful location, or VAT rule: a person decides
+    reasons = []
+    if action == "manual_check":
+        reasons.append(vat_reason)
+    if not price:
+        reasons.append("no guide price")
+    if not rent:
+        reasons.append("no passing rent")
+    if not scores["location_pass"]:
+        reasons.append("location classified as city_centre")
+    scores["manual_check_reasons"] = reasons
+    if scores["recommendation"] != "pass" and reasons:
         scores["recommendation"] = "manual_check"
  
     scores["t4_status"] = "scored"

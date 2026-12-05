@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from utils.prices import format_price
+from utils.vat import as_tristate
 
 logger = logging.getLogger(__name__)
 
@@ -160,8 +161,20 @@ def _property_section(index: int, prop: dict) -> list[str]:
             "",
         ]
 
-    # VAT warning for auctions
-    if prop.get("is_auction") and prop.get("vat_pass") is None:
+    # VAT warnings (database values are 1 / 0 / None)
+    vat_elected = as_tristate(prop.get("vat_elected"))
+    vat_keyword = prop.get("is_auction") and prop.get("vat_keyword_flag") == "elected"
+    if vat_elected is True:
+        lines += [
+            "> ⚠️ **VAT elected** — confirm VAT treatment before proceeding.",
+            "",
+        ]
+    elif vat_keyword:
+        lines += [
+            "> ⚠️ **VAT election wording in listing text** — confirm VAT treatment before bidding at auction.",
+            "",
+        ]
+    elif prop.get("is_auction") and vat_elected is None:
         lines += [
             "> ⚠️ **VAT status unconfirmed** — confirm before bidding at auction.",
             "",
@@ -207,7 +220,7 @@ def _listed_str(prop: dict) -> str:
 
 
 def _vat_str(prop: dict) -> str:
-    elected = prop.get("vat_elected")
+    elected = as_tristate(prop.get("vat_elected"))
     ambig   = prop.get("vat_ambiguous")
     if elected is True:
         return "Elected ⚠️"

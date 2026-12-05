@@ -421,7 +421,7 @@ def get_shortlist(db_path: str, run_id: str) -> list[dict]:
                s.recommendation, s.headline, s.opportunity_summary,
                s.key_risks, s.uplift_angles, s.dd_flags, s.narrative,
                s.wault_flag, s.listed_flag,
-               e.is_listed, s.vat_pass
+               e.is_listed, e.vat_keyword_flag, s.vat_pass
         FROM raw_listings r
         JOIN enriched_listings e ON r.listing_id = e.listing_id
         JOIN extracted_data ex ON r.listing_id = ex.listing_id

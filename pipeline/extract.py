@@ -14,6 +14,8 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable
 
+from utils.vat import vat_action
+
 logger = logging.getLogger(__name__)
 
 # Extraction prompt — returned as JSON
@@ -72,6 +74,7 @@ def extract_listing(
     user_agent: str,
     request_delay: float = 1.5,
     listing_page_fetcher: Callable[[str], str | None] | None = None,
+    criteria: dict | None = None,
 ) -> tuple[str, dict]:
     """
     Download brochure and extract structured data.
@@ -79,6 +82,9 @@ def extract_listing(
     listing_page_fetcher: optional callable (url -> html or None). When there
     is no brochure, the listing's detail page is fetched with it and its text
     is added to the extraction input.
+
+    criteria: the run's criteria dict; its VAT rules decide what happens when
+    VAT is elected (defaults in utils/vat.py if missing).
 
     Returns:
         (status, extracted_data_dict)
@@ -143,10 +149,14 @@ def extract_listing(
     # 5c — Auction: keep the connector's flag, or detect sale-by-auction wording
     data["is_auction"] = bool(listing.get("is_auction")) or _is_auction_text(text)
 
-    # 6 — VAT hard check for auction properties
-    if data["is_auction"] and data.get("vat_elected") is True:
-        _add_note(data, "Auction property confirmed VAT elected in brochure")
+    # 6 — VAT elected: follow the configured rule for this sale type
+    action = vat_action(criteria, data["is_auction"], data.get("vat_elected"))
+    sale = "Auction" if data["is_auction"] else "Private treaty"
+    if action == "reject":
+        _add_note(data, f"{sale} property confirmed VAT elected in brochure")
         return "fail", data
+    if action == "manual_check":
+        _add_note(data, f"{sale} property VAT elected — manual check")
 
     # 7 — Location type: flag for review rather than reject
     if data.get("location_type") == "city_centre":

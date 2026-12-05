@@ -31,6 +31,10 @@ search_criteria:
   # Minimum yield on purchase price (guide price × 0.75)
   min_yield_on_purchase: 0.09
 
+  # What to do when VAT is elected (opted to tax): reject | manual_check | allow
+  vat_elected_auction: reject
+  vat_elected_private: manual_check
+
   # WAULT below this flags for uplift assessment rather than auto-fail
   wault_flag_years: 2
 
