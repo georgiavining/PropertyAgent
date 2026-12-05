@@ -54,7 +54,16 @@ Fields to extract:
 - tenant_name: string — trading name of tenant(s)
 - tenant_covenant: string — one of "national", "regional", "local", "unknown"
 - tenure_type: string — one of "freehold", "leasehold", "long_leasehold"
-- location_type: string — one of "market_town", "suburban_parade", "city_centre", "out_of_town", "village", "unknown"
+- location_type: string — one of "market_town", "suburban_parade", "city_centre", "out_of_town", "village", "unknown".
+  Use "city_centre" only when the text puts the property itself in a city or
+  town centre (e.g. "in Nottingham city centre", "in the heart of the city
+  centre"). Wording that gives the distance or direction to a centre means the
+  property is not in it: e.g. "2 miles northwest of the city centre", "1 mile
+  from", "0.8 km to", "north of", "within walking distance of", "close
+  proximity to", "easy access to the city centre", or "the city centre lies
+  1 mile to the north". For those, classify from what the text says about the
+  property's own surroundings, or use "unknown". Ignore portal property-type
+  labels such as "High street retail".
 - location_description: string — agent's own description of the location
 - vat_elected: boolean or null — whether VAT is charged on the property or its price.
   true if the property is opted to tax / elected for VAT, or the document says VAT
@@ -73,9 +82,10 @@ Brochure text:
 {brochure_text}
 """
 
+# "City/town centre" mentions are not plain keywords: see _centre_mentions,
+# which ignores those that only give a distance or direction to the centre.
 LOCATION_TYPE_KEYWORDS = {
-    "city_centre": ["city centre", "city center", "town centre", "town center",
-                    "prime retail", "high street"],
+    "city_centre": ["prime retail", "high street"],
     "market_town": ["market town", "market place", "historic town"],
     "suburban_parade": ["parade", "local centre", "district centre",
                         "suburban", "neighbourhood"],
@@ -83,6 +93,142 @@ LOCATION_TYPE_KEYWORDS = {
                     "edge of town", "out-of-town"],
     "village": ["village", "rural"],
 }
+
+# A mention of a city or town centre ("Nottingham City Centre", "town center")
+CENTRE_MENTION = re.compile(r"\b(?:city|town)[\s-]+cent(?:re|er)\b", re.I)
+
+# Sentence and clause ends. A dot between digits ("0.8 km") is not an end.
+_SENTENCE_END = r"(?<!\d)[.!?;](?!\d)|\n"
+_CLAUSE_END = _SENTENCE_END + r"|,"
+
+_DISTANCE = (r"\b\d+(?:\.\d+)?\s*(?:miles?|mi|km|kms|kilomet(?:re|er)s?|met(?:re|er)s?|m|"
+             r"yards?|yds|minutes?|mins?)\b"
+             r"|\b(?:a|one|two|three|four|five|half\s+a)\s+(?:mile|miles|km|minutes?)\b")
+_DIRECTION = r"\b(?:north|south|east|west)(?:[\s-]?(?:north|south|east|west))?(?:ern|wards?)?\b"
+
+# Wording before a centre mention, in the same clause, that places the
+# property away from the centre: "2 miles northwest of", "0.8 km to",
+# "within walking distance of", "close proximity to", "easy access to".
+CENTRE_AWAY_BEFORE = re.compile(
+    r"(?:" + _DISTANCE +
+    r"|" + _DIRECTION + r"\s+(?:of|from)\b"
+    r"|\bwalk(?:ing)?\s+distance\b|\b(?:walk|drive|journey|stroll|ride)\s+(?:from|to|of)\b"
+    r"|\bproximity\b|\b(?:close|near|next|adjacent|convenient)\s+to\b|\bnear(?:by)?\b"
+    r"|\baccess\s+(?:to|from)\b|\baccessible\b|\breach\s+of\b|\blinks?\s+to\b"
+    r"|\bedge\s+of\b|\boutskirts\s+of\b|\bfringes?\s+of\b|\boutside\b|\baway\s+from\b"
+    r"|\btowards?\b|\bserv(?:es|ing)\b"
+    r")",
+    re.I,
+)
+
+# Wording directly before a centre mention that puts the property in it:
+# "in Nottingham city centre", "within the city centre", "heart of the city centre".
+CENTRE_IN_BEFORE = re.compile(
+    r"\b(?:in|within|heart\s+of|core\s+of|centre\s+of|central)\s+"
+    r"(?:the\s+)?(?:[\w'’-]+\s+){0,2}$",
+    re.I,
+)
+
+# Wording after a centre mention that gives the distance or direction to it:
+# "Nottingham City Centre, which lies approximately 1 mile to the north",
+# "Nottingham city centre is easily accessible by foot".
+CENTRE_AWAY_AFTER = re.compile(
+    r"^(?:'s|’s)?\s*,?\s*(?:which|that)?\s*(?:is|lies|sits|being|are)\b.*?(?:"
+    + _DISTANCE +
+    r"|\bto\s+the\s+" + _DIRECTION +
+    r"|\baccessible\b|\breachable\b|\baway\b|\bwalk(?:ing)?\s+distance\b|\bshort\s+(?:walk|drive)\b"
+    r")",
+    re.I,
+)
+
+# Portal property-type labels, not descriptions of the location: Rightmove
+# puts "High street retail" on every retail listing, alone on a line or
+# before "for sale".
+PORTAL_LABEL = re.compile(
+    r"^[ \t]*high\s+street\s+retail(?:\s+property)?(?=\s*(?:for\s+sale\b|$))",
+    re.I | re.M,
+)
+
+
+def _clause_start(text: str, pos: int, ends: str) -> int:
+    """Index just after the last clause end before pos."""
+    last = 0
+    for m in re.finditer(ends, text[:pos]):
+        last = m.end()
+    return last
+
+
+def _centre_mentions(text: str) -> tuple[list[str], list[str]]:
+    """
+    Sort each city/town centre mention in the text into one that puts the
+    property in the centre, or one that only gives the distance or direction
+    to it. Returns (in_centre, away), each a list of the clauses around them.
+    """
+    text = text or ""
+    in_centre, away = [], []
+    for m in CENTRE_MENTION.finditer(text):
+        clause_start = _clause_start(text, m.start(), _CLAUSE_END)
+        before = text[clause_start:m.start()]
+        sentence_end = re.search(_SENTENCE_END, text[m.end():])
+        after = text[m.end():m.end() + sentence_end.start()] if sentence_end else text[m.end():]
+        snippet = _snippet(text, m.start(), m.end())
+        if CENTRE_IN_BEFORE.search(before):
+            in_centre.append(snippet)
+        elif CENTRE_AWAY_BEFORE.search(before) or CENTRE_AWAY_AFTER.search(after):
+            away.append(snippet)
+        else:
+            in_centre.append(snippet)   # e.g. a heading "Nottingham City Centre location"
+    return in_centre, away
+
+
+def _snippet(text: str, start: int, end: int, limit: int = 120) -> str:
+    """The sentence around text[start:end], cut to about limit characters."""
+    s = _clause_start(text, start, _SENTENCE_END)
+    e = re.search(_SENTENCE_END, text[end:])
+    e = end + e.start() if e else len(text)
+    sentence = " ".join(text[s:e].split())
+    if len(sentence) <= limit:
+        return sentence
+    # Keep the mention in view
+    mention = " ".join(text[start:end].split())
+    i = sentence.find(mention)
+    lo = max(0, min(i - limit // 2, len(sentence) - limit))
+    return ("…" if lo else "") + sentence[lo:lo + limit].strip() + ("…" if lo + limit < len(sentence) else "")
+
+
+def _keyword_location_type(text: str) -> str | None:
+    """Location type from keywords; None if no keyword matches."""
+    text_lower = PORTAL_LABEL.sub("", text or "").lower()
+    in_centre, _ = _centre_mentions(text)
+    for loc_type, keywords in LOCATION_TYPE_KEYWORDS.items():
+        if loc_type == "city_centre" and in_centre:
+            return loc_type
+        if any(kw in text_lower for kw in keywords):
+            return loc_type
+    return None
+
+
+def _guard_location_type(data: dict, text: str, listing_id: str | None = None) -> None:
+    """
+    The model sometimes calls a property city_centre when the text only gives
+    its distance or direction from the centre ("2 miles northwest of
+    Nottingham city centre"). Change that to unknown, and keep the reason in
+    location_override so the report shows it.
+    """
+    if data.get("location_type") != "city_centre":
+        return
+    in_centre, away = _centre_mentions(text)
+    if in_centre or not away:
+        return
+    text_lower = PORTAL_LABEL.sub("", text or "").lower()
+    if any(kw in text_lower for kw in LOCATION_TYPE_KEYWORDS["city_centre"]):
+        return   # e.g. "prime retail pitch": the model may be right
+    reason = ("model said city centre, but the text only gives the distance or "
+              f"direction to the centre: \"{away[0]}\"")
+    data["location_type"] = "unknown"
+    data["location_override"] = reason
+    _add_note(data, f"Location changed from city_centre to unknown: {reason}")
+    logger.info(f"[t3] {listing_id}: location city_centre -> unknown ({reason})")
 
 
 # ── Main extraction function ──────────────────────────────────────────────────
@@ -181,6 +327,9 @@ def extract_listing(
 
     # 5d — VAT from the text itself, not relying on the model
     _vat_text_override(data, text, listing.get("listing_id"))
+
+    # 5e — Not city_centre when the text only gives distance/direction to it
+    _guard_location_type(data, text, listing.get("listing_id"))
 
     # 6 — VAT elected: follow the configured rule for this sale type
     action = vat_action(criteria, data["is_auction"], data.get("vat_elected"))
@@ -636,10 +785,9 @@ def _quick_keyword_extract(text: str, listing: dict) -> dict:
         data["tenure_type"] = "leasehold"
 
     # Location type from keywords
-    for loc_type, keywords in LOCATION_TYPE_KEYWORDS.items():
-        if any(kw in text_lower for kw in keywords):
-            data["location_type"] = loc_type
-            break
+    loc_type = _keyword_location_type(text)
+    if loc_type:
+        data["location_type"] = loc_type
 
     return data
 

@@ -109,7 +109,8 @@ def init_schema(db_path: str) -> None:
             extraction_confidence TEXT,
             t3_status       TEXT NOT NULL DEFAULT 'pending',
             t3_notes        TEXT,
-            extraction_error TEXT
+            extraction_error TEXT,
+            location_override TEXT   -- why a code check changed the model's location_type
         );
 
         CREATE TABLE IF NOT EXISTS scores (
@@ -147,6 +148,8 @@ def init_schema(db_path: str) -> None:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(extracted_data)")}
         if "extraction_error" not in columns:
             conn.execute("ALTER TABLE extracted_data ADD COLUMN extraction_error TEXT")
+        if "location_override" not in columns:
+            conn.execute("ALTER TABLE extracted_data ADD COLUMN location_override TEXT")
 
     if _has_old_raw_listings_constraint(db_path):
         _migrate_raw_listings(db_path)
@@ -423,8 +426,8 @@ def insert_extracted(db_path: str, run_id: str, listing_id: str, data: dict) -> 
                 tenant_covenant, tenure_type, location_type, location_description,
                 vat_elected, vat_raw_text, vat_ambiguous, brochure_path,
                 extraction_model, extraction_confidence, t3_status, t3_notes,
-                extraction_error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                extraction_error, location_override
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             listing_id, run_id,
             data.get("passing_rent_pa"), data.get("rent_review_basis"),
@@ -441,7 +444,7 @@ def insert_extracted(db_path: str, run_id: str, listing_id: str, data: dict) -> 
             data.get("brochure_path"), data.get("extraction_model"),
             data.get("extraction_confidence"),
             data.get("t3_status", "pass"), data.get("t3_notes"),
-            data.get("extraction_error")
+            data.get("extraction_error"), data.get("location_override")
         ))
 
 
@@ -509,6 +512,7 @@ def get_shortlist(db_path: str, run_id: str) -> list[dict]:
                ex.vat_elected, ex.vat_raw_text, ex.vat_ambiguous,
                ex.tenure_type, ex.break_clause_date, ex.lease_expiry,
                ex.location_type, ex.brochure_path, ex.t3_status, ex.extraction_error,
+               ex.location_override,
                s.yield_on_guide, s.yield_on_purchase, s.total_score,
                s.recommendation, s.headline, s.opportunity_summary,
                s.key_risks, s.uplift_angles, s.dd_flags, s.narrative,

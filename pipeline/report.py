@@ -156,7 +156,7 @@ def _property_section(index: int, prop: dict) -> list[str]:
         f"| EPC | {prop.get('epc_rating', '—')} |",
         f"| Listed | {_listed_str(prop)} |",
         f"| VAT | {_vat_str(prop)} |",
-        f"| Location type | {(prop.get('location_type') or '—').replace('_', ' ').title()} |",
+        f"| Location type | {_location_str(prop)} |",
         f"| Residential £/sqft nearby | {_res_value_str(prop)} |",
         "",
     ]
@@ -297,6 +297,16 @@ def _pct(val) -> str:
     if val is None:
         return "—"
     return f"{val*100:.1f}%"
+
+
+def _location_str(prop: dict) -> str:
+    loc = (prop.get("location_type") or "—").replace("_", " ").title()
+    override = prop.get("location_override")
+    if override:
+        # Table cell: no pipes or line breaks
+        reason = " ".join(override.replace("|", "/").split())
+        loc += f" ⚠️ changed by code check from City Centre — {reason}"
+    return loc
 
 
 def _listed_str(prop: dict) -> str:
