@@ -62,7 +62,7 @@ class SharedLLMExtractor:
         prompt = EXTRACTION_PROMPT.format(
             source_id=self.source_id,
             url=url,
-            text=text[:12000],
+            text=text[:30000],
         )
 
         try:

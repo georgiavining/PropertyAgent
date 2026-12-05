@@ -54,6 +54,17 @@ def strip_html(html: str) -> str:
         except Exception:
             continue
 
+    base = "https://www.rightmove.co.uk"
+    last = None
+    for a in soup.find_all("a", href=True):
+        href = a["href"].split("#")[0]
+        if "/properties/" not in href:
+            continue
+        full = href if href.startswith("http") else base + href
+        if full != last:
+            a.append(f"\n[LINK: {full}]\n")
+            last = full
+
     text = soup.get_text(separator="\n", strip=True)
     text = re.sub(r"\n{3,}", "\n\n", text)
     text = re.sub(r" {2,}", " ", text)

@@ -8,29 +8,11 @@ portals:
     name: Rightmove Commercial
     is_auction: false
     use_playwright: true
-    max_pages: 3
+    max_pages: 1
 
     search_locations:
       - name: Nottingham
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61227&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Derby
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61208&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Leicester
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61223&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Lincoln
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61224&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Peterborough
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61231&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Northampton
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61229&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Loughborough
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E274&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Mansfield
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61226&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Newark
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61228&maxPrice={max_price}&minPrice={min_price}&index={index}"
-      - name: Melton Mowbray
-        url: "https://www.rightmove.co.uk/commercial-property/for-sale/find.html?locationIdentifier=REGION%5E61225&maxPrice={max_price}&minPrice={min_price}&index={index}"
+        url: "https://www.rightmove.co.uk/commercial-property-for-sale/find.html?locationIdentifier=REGION%5E1019&radius=0.0&displayPropertyType=commercial&maxPrice={max_price}&minPrice={min_price}&index={index}"
 
     actions:
       - type: wait
@@ -45,7 +27,7 @@ portals:
       type: url
       url_param: index
       increment: 24
-      max_pages: 3
+      max_pages: 1
 
     listing_links:
       selector: "a[href*='/properties/']"

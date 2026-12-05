@@ -6,7 +6,7 @@ Usage:
     python run.py                          # full run, all enabled sources
     python run.py --sources allsop sdl     # specific sources only
     python run.py --dry-run                # fetch + T1/T2 only, skip LLM
-    python run.py --since 2025-06-01       # only new listings since date
+    python run.py --no-skip-seen           # reprocess listings already in the DB
     python run.py --report-only RUN_ID     # regenerate report for a past run
 """
 
@@ -18,10 +18,11 @@ if sys.stdout.encoding != 'utf-8':
 if sys.stderr.encoding != 'utf-8':
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
-import sys
 import logging
 import argparse
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from utils.config import load_config
 from utils.db import (
@@ -43,10 +44,12 @@ from pipeline.score import calculate_scores, generate_narrative
 from pipeline.report import write_report
 from pipeline.llm import LLMClient
 
+load_dotenv()
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 
 def setup_logging(verbose: bool = False):
+    Path("data").mkdir(exist_ok=True)
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
@@ -75,7 +78,7 @@ def parse_args():
                    help="Only run these source IDs (default: all enabled)")
     p.add_argument("--dry-run", action="store_true",
                    help="Fetch and filter only — skip LLM calls and brochure downloads")
-    p.add_argument("--skip-seen", action="store_true", default=True,
+    p.add_argument("--skip-seen", action=argparse.BooleanOptionalAction, default=True,
                    help="Skip listings already in the database (default: True)")
     p.add_argument("--report-only", metavar="RUN_ID",
                    help="Regenerate the report for an existing run ID")
@@ -99,7 +102,6 @@ def main():
     init_schema(db)
     Path(config.brochures_dir).mkdir(parents=True, exist_ok=True)
     Path(config.reports_dir).mkdir(parents=True, exist_ok=True)
-    Path("data").mkdir(exist_ok=True)
 
     # Sync sources to DB
     upsert_sources(db, config.sources)
@@ -116,34 +118,34 @@ def main():
     logger.info(f"  Dry run: {args.dry_run}")
     logger.info(f"{'='*60}")
 
-    # Build connector registry and LLM client
-    llm_client = LLMClient(config) if not args.dry_run else None
-    registry = build_registry(
-        llm_client=llm_client,
-        config=config,
-    )
-    llm_client = LLMClient(config) if not args.dry_run else None
-
-    # Determine which sources to run
-    enabled_sources = [
-        s for s in config.sources
-        if s.get("enabled", True) and (not args.sources or s["id"] in args.sources)
-    ]
-    logger.info(f"Running {len(enabled_sources)} source(s): "
-                f"{[s['id'] for s in enabled_sources]}")
-
-    criteria = SearchCriteria(
-        price_min_pence   = int(config.search_criteria.price_min * 100),
-        price_max_pence   = int(config.search_criteria.price_max * 100),
-        price_buffer_pct  = config.search_criteria.price_buffer_pct,
-        postcode_prefixes = config.search_criteria.postcode_prefixes,
-        property_types    = config.search_criteria.property_types,
-        max_results       = config.max_results_per_source,
-    )
-
-    total_found = 0
+    total_found = 0    # new listings inserted
+    total_fetched = 0  # everything returned by connectors, including seen ones
 
     try:
+        # Build connector registry and LLM client
+        llm_client = LLMClient(config) if not args.dry_run else None
+        registry = build_registry(
+            llm_client=llm_client,
+            config=config,
+        )
+
+        # Determine which sources to run
+        enabled_sources = [
+            s for s in config.sources
+            if s.get("enabled", True) and (not args.sources or s["id"] in args.sources)
+        ]
+        logger.info(f"Running {len(enabled_sources)} source(s): "
+                    f"{[s['id'] for s in enabled_sources]}")
+
+        criteria = SearchCriteria(
+            price_min_pence   = int(config.search_criteria.price_min * 100),
+            price_max_pence   = int(config.search_criteria.price_max * 100),
+            price_buffer_pct  = config.search_criteria.price_buffer_pct,
+            postcode_prefixes = config.search_criteria.postcode_prefixes,
+            property_types    = config.search_criteria.property_types,
+            max_results       = config.max_results_per_source,
+        )
+
         # ── FETCH ────────────────────────────────────────────────────────────
         logger.info("\n── Stage: Fetch ─────────────────────────────────────")
         for source in enabled_sources:
@@ -151,6 +153,7 @@ def main():
             logger.info(f"Fetching from {sid}...")
 
             listings = fetch_from_source(sid, criteria, registry)
+            total_fetched += len(listings)
 
             new_count = 0
             for listing in listings:
@@ -165,8 +168,12 @@ def main():
                 mark_source_success(db, sid)
             else:
                 mark_source_error(db, sid, "No listings returned")
+                logger.warning(f"  {sid}: no listings returned")
 
             logger.info(f"  {sid}: {len(listings)} fetched, {new_count} new")
+
+        if total_fetched == 0:
+            raise RuntimeError("No listings fetched from any source - check logs")
 
         logger.info(f"Total new listings: {total_found}")
 
@@ -231,7 +238,7 @@ def main():
 
         for listing in t2_passes:
             lid = listing["listing_id"]
-            logger.info(f"  Extracting [{lid}]: {listing.get('title', '')[:60]}")
+            logger.info(f"  Extracting [{lid}]: {(listing.get('title') or '')[:60]}")
 
             status, data = extract_listing(
                 listing,
@@ -269,13 +276,17 @@ def main():
             scores = calculate_scores(listing, criteria_dict)
 
             if scores["recommendation"] in ("pursue", "monitor"):
-                logger.info(f"  Generating narrative [{lid}]: {listing.get('title', '')[:50]}")
+                logger.info(f"  Generating narrative [{lid}]: {(listing.get('title') or '')[:50]}")
                 narrative = generate_narrative(
                     listing, scores, llm_client,
                     config.llm.narrative_model,
                     config.llm.narrative_escalation_model,
                     config.llm.escalate_on,
                 )
+                llm_view = narrative.pop("recommendation", None)
+                if llm_view and llm_view != scores["recommendation"]:
+                    logger.warning(f"  [{lid}] LLM suggests '{llm_view}', "
+                                   f"scoring says '{scores['recommendation']}'")
                 scores.update(narrative)
                 shortlisted += 1
             else:
@@ -290,10 +301,10 @@ def main():
         shortlist = get_shortlist(db, run_id)
 
         stats = {
-            "listings_found":      total_found,
-            "listings_t1_pass":    t1_pass,
-            "listings_t2_pass":    t2_pass,
-            "listings_t3_pass":    t3_pass,
+            "listings_found":       total_found,
+            "listings_t1_pass":     t1_pass,
+            "listings_t2_pass":     t2_pass,
+            "listings_t3_pass":     t3_pass,
             "listings_shortlisted": shortlisted,
         }
 
@@ -328,7 +339,6 @@ def _print_summary(run_id, found, pending, t1, t2, t3, shortlisted):
 
 def _regenerate_report(run_id: str, config):
     """Regenerate the markdown report for an existing run."""
-    from utils.db import get_shortlist
     db = config.db_path
     conn = get_connection(db)
     run = conn.execute(
