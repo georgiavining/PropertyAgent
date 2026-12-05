@@ -263,6 +263,15 @@ def insert_raw_listing(db_path: str, run_id: str, listing: dict) -> Optional[str
         return None   # duplicate
 
 
+def mark_listing_auction(db_path: str, listing_id: str) -> None:
+    """Flag a listing as an auction once later stages find auction wording."""
+    with transaction(db_path) as conn:
+        conn.execute(
+            "UPDATE raw_listings SET is_auction = 1 WHERE listing_id = ?",
+            (listing_id,)
+        )
+
+
 def set_t1_status(db_path: str, listing_id: str, status: str, reason: str = None) -> None:
     with transaction(db_path) as conn:
         conn.execute(

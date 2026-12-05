@@ -45,6 +45,7 @@ class GenericNavigator(BaseNavigator):
         self.config = portal_config
         self.delay = delay
         self.source_id = portal_config["id"]
+        self.last_error = None   # why the last fetch_listing_page returned None
 
     def fetch_results_pages(self, criteria: SearchCriteria) -> list[tuple[str, str]]:
         return asyncio.run(self._fetch_all(criteria))
@@ -109,8 +110,12 @@ class GenericNavigator(BaseNavigator):
         return pages
 
     async def _fetch_listing(self, url: str) -> str | None:
-        """Fetch an individual listing page, handling brochure clicks if configured."""
-        brochure_config = self.config.get("brochure", {})
+        """
+        Fetch an individual listing page. Every page that responds is saved
+        (HTML and stripped text) under data/html/ for diagnosis, including
+        error pages. Returns the HTML, or None with self.last_error set.
+        """
+        self.last_error = None
 
         try:
             async with async_playwright() as p:
@@ -118,24 +123,47 @@ class GenericNavigator(BaseNavigator):
                 context = await browser.new_context()
                 page = await context.new_page()
 
-                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                if response is None:
+                    self.last_error = "no response"
+                    logger.warning(f"[{self.source_id}] Listing page {url} returned no response")
+                    await browser.close()
+                    return None
+                if response.status >= 400:
+                    self.last_error = f"HTTP {response.status}"
+                    logger.warning(f"[{self.source_id}] Listing page {url} returned {response.status}")
+                    self._save_listing_page(url, await page.content(), f"_http{response.status}")
+                    await browser.close()
+                    return None
                 await page.wait_for_timeout(2000)
 
                 # Execute cookie/banner actions
                 actions = self.config.get("actions", [])
                 await self._execute_actions(page, actions)
 
-                # Handle brochure access if configured
-                if brochure_config.get("enabled"):
-                    await self._handle_brochure(page, brochure_config)
-
                 html = await page.content()
                 await browser.close()
+                self._save_listing_page(url, html)
                 return html
 
         except Exception as e:
-            logger.debug(f"[{self.source_id}] Listing fetch error {url}: {e}")
+            self.last_error = f"load error: {e}"
+            logger.warning(f"[{self.source_id}] Listing fetch error {url}: {e}")
             return None
+
+    def _save_listing_page(self, url: str, html: str, suffix: str = "") -> None:
+        """Save a listing page's HTML and stripped text; never raises."""
+        try:
+            slug = re.sub(r"[^A-Za-z0-9]+", "_", url.rstrip("/").split("/")[-1].split("?")[0])
+            path = save_html(html, self.source_id, f"listing_{slug}{suffix}")
+            text = strip_html(html)
+            path.with_suffix(".txt").write_text(text, encoding="utf-8")
+            logger.info(
+                f"[{self.source_id}] Saved listing page {url}: {path} "
+                f"({len(html)} chars HTML, {len(text)} chars text)"
+            )
+        except Exception as e:
+            logger.warning(f"[{self.source_id}] Could not save listing page {url}: {e}")
 
     async def _execute_actions(self, page, actions: list):
         """Execute a sequence of configured actions on the page."""
@@ -176,26 +204,6 @@ class GenericNavigator(BaseNavigator):
             except Exception as e:
                 if not optional:
                     logger.debug(f"[{self.source_id}] Action {action_type} failed: {e}")
-
-    async def _handle_brochure(self, page, brochure_config: dict):
-        """Click through to brochure if configured."""
-        try:
-            # Rightmove-style — click button then skip form
-            if brochure_config.get("click"):
-                await page.click(
-                    brochure_config["click"],
-                    timeout=brochure_config.get("timeout_ms", 3000)
-                )
-                await page.wait_for_timeout(1000)
-
-                if brochure_config.get("skip"):
-                    skip = page.locator(brochure_config["skip"])
-                    if await skip.count() > 0:
-                        await skip.click()
-                        await page.wait_for_timeout(1000)
-
-        except Exception as e:
-            logger.debug(f"[{self.source_id}] Brochure click failed: {e}")
 
     async def _has_next_page(self, page, next_selector: str) -> bool:
         """Check if a next page button exists and is visible."""

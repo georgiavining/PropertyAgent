@@ -40,6 +40,7 @@ class Config:
     max_results_per_source: int
     request_delay_seconds: float
     user_agent: str
+    max_listing_page_fetches: int = 20
 
 
 def load_config(path: str = "config.yaml") -> Config:
@@ -79,4 +80,5 @@ def load_config(path: str = "config.yaml") -> Config:
         max_results_per_source=run["max_results_per_source"],
         request_delay_seconds=run["request_delay_seconds"],
         user_agent=run["user_agent"],
+        max_listing_page_fetches=run.get("max_listing_page_fetches", 20),
     )

@@ -12,3 +12,6 @@ __pycache__/
 
 .vscode/
 stripped.txt
+
+tests/fixtures/eldon.html
+tests/fixtures/eldon_files/

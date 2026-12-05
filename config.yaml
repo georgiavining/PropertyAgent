@@ -98,10 +98,11 @@ llm:
 output:
   reports_dir: "reports"
   brochures_dir: "data/brochures"
-  db_path: "data/properties.db"
+  db_path: "data/test4.db"
 
 # Run behaviour
 run:
   max_results_per_source: 50
   request_delay_seconds: 1.5    # polite delay between page requests
+  max_listing_page_fetches: 5  # Tier 3 listing-page loads per run (no-brochure listings)
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"

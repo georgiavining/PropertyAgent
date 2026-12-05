@@ -28,7 +28,7 @@ from utils.config import load_config
 from utils.db import (
     init_schema, create_run, complete_run, fail_run,
     upsert_sources, mark_source_success, mark_source_error,
-    insert_raw_listing, set_t1_status,
+    insert_raw_listing, set_t1_status, mark_listing_auction,
     insert_enriched, get_t1_passes,
     insert_extracted, get_t2_passes,
     insert_score, get_t3_passes,
@@ -39,7 +39,7 @@ from connectors import build_registry, fetch_from_source
 from connectors.base import SearchCriteria
 from pipeline.filter import apply_t1_filters
 from pipeline.enrich import enrich_listing
-from pipeline.extract import extract_listing
+from pipeline.extract import extract_listing, ListingPageFetcher
 from pipeline.score import calculate_scores, generate_narrative
 from pipeline.report import write_report
 from pipeline.llm import LLMClient
@@ -235,10 +235,18 @@ def main():
         logger.info("\n── Stage: Tier 3 extraction ─────────────────────────")
         t2_passes = get_t2_passes(db, run_id)
         t3_pass = 0
+        page_loads = ListingPageFetcher(
+            delay=config.request_delay_seconds,
+            max_fetches=config.max_listing_page_fetches,
+        )
 
         for listing in t2_passes:
             lid = listing["listing_id"]
             logger.info(f"  Extracting [{lid}]: {(listing.get('title') or '')[:60]}")
+
+            connector = registry.get(listing.get("source_id"))
+            navigator = getattr(connector, "navigator", None)
+            page_fetcher = page_loads.for_source(navigator)
 
             status, data = extract_listing(
                 listing,
@@ -247,7 +255,11 @@ def main():
                 config.brochures_dir,
                 config.user_agent,
                 config.request_delay_seconds,
+                listing_page_fetcher=page_fetcher,
             )
+            if data.get("is_auction") and not listing.get("is_auction"):
+                mark_listing_auction(db, lid)
+                logger.info(f"    → Marked as auction from listing text")
             data["t3_status"] = status
             insert_extracted(db, run_id, lid, data)
             if status == "pass":
