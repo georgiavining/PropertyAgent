@@ -14,7 +14,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable
 
-from utils.vat import vat_action
+from utils.vat import as_tristate, togc_sentence, vat_action, vat_text_check
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,16 @@ Fields to extract:
 - tenure_type: string — one of "freehold", "leasehold", "long_leasehold"
 - location_type: string — one of "market_town", "suburban_parade", "city_centre", "out_of_town", "village", "unknown"
 - location_description: string — agent's own description of the location
-- vat_elected: boolean or null — true if property is opted to tax, null if not mentioned
-- vat_raw_text: string — exact sentence(s) mentioning VAT from the document
+- vat_elected: boolean or null — whether VAT is charged on the property or its price.
+  true if the property is opted to tax / elected for VAT, or the document says VAT
+  is applicable, payable or chargeable on the property or price (e.g. a "VAT"
+  heading followed by "Applicable"). This includes where the sale is expected to
+  be treated as a TOGC (transfer of a going concern): that still means true.
+  false only if it says VAT is not applicable, not payable, not elected / not
+  opted, or the property is exempt. Ignore VAT on fees, buyer's premiums,
+  service charges or rent. null if VAT on the property is not mentioned.
+- vat_raw_text: string — exact text mentioning VAT on the property, including any
+  heading and its value (e.g. "VAT: Applicable ...") and any TOGC wording
 - vat_ambiguous: boolean — true if VAT status is mentioned but unclear
 - confidence: string — one of "high", "medium", "low"
 
@@ -148,6 +156,9 @@ def extract_listing(
 
     # 5c — Auction: keep the connector's flag, or detect sale-by-auction wording
     data["is_auction"] = bool(listing.get("is_auction")) or _is_auction_text(text)
+
+    # 5d — VAT from the text itself, not relying on the model
+    _vat_text_override(data, text, listing.get("listing_id"))
 
     # 6 — VAT elected: follow the configured rule for this sale type
     action = vat_action(criteria, data["is_auction"], data.get("vat_elected"))
@@ -416,6 +427,38 @@ def _is_auction_text(text: str) -> bool:
     """True if the text says the property is being sold at auction."""
     text_lower = (text or "").lower()
     return any(re.search(p, text_lower) for p in AUCTION_PATTERNS)
+
+
+def _vat_text_override(data: dict, text: str, listing_id: str | None = None) -> None:
+    """
+    Check the extraction text for VAT wording without the model. Elected
+    wording sets vat_elected to True when the model said null or false (never
+    the other way round). Matched VAT text and any TOGC sentence are added to
+    vat_raw_text if the model left them out.
+    """
+    finding = vat_text_check(text)
+    if finding.status == "elected" and as_tristate(data.get("vat_elected")) is not True:
+        logger.info(
+            f"[t3] {listing_id}: vat_elected set True from listing text "
+            f"(model said {data.get('vat_elected')!r}): {finding.evidence!r}"
+        )
+        data["vat_elected"] = True
+        _add_note(data, f"VAT elected from listing text: '{finding.evidence}'")
+
+    raw = data.get("vat_raw_text") or ""
+    for extra in (finding.evidence if finding.status == "elected" else None,
+                  togc_sentence(text)):
+        if not extra or _norm_ws(extra) in _norm_ws(raw):
+            continue
+        if raw and _norm_ws(raw) in _norm_ws(extra):
+            raw = extra                      # model kept only part of it
+        else:
+            raw = f"{raw} | {extra}" if raw else extra
+    data["vat_raw_text"] = raw or None
+
+
+def _norm_ws(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip().lower()
 
 
 def _guard_passing_rent(data: dict, text: str, listing_id: str | None = None) -> None:

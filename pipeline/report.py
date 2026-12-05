@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from utils.prices import format_price
-from utils.vat import as_tristate
+from utils.vat import as_tristate, togc_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -164,9 +164,25 @@ def _property_section(index: int, prop: dict) -> list[str]:
     # VAT warnings (database values are 1 / 0 / None)
     vat_elected = as_tristate(prop.get("vat_elected"))
     vat_keyword = prop.get("is_auction") and prop.get("vat_keyword_flag") == "elected"
-    if vat_elected is True:
+    togc = togc_sentence(prop.get("vat_raw_text") or "")
+    vat_raw = (prop.get("vat_raw_text") or "").strip()
+    if vat_elected is True and togc:
+        lines += [
+            "> ⚠️ **VAT elected — TOGC expected.** The listing says: "
+            f"\"{togc}\" Confirm with the legal pack that the TOGC conditions "
+            "will be met before proceeding.",
+            "",
+        ]
+    elif vat_elected is True:
         lines += [
             "> ⚠️ **VAT elected** — confirm VAT treatment before proceeding.",
+            "",
+        ]
+    elif vat_elected is None and as_tristate(prop.get("vat_ambiguous")):
+        lines += [
+            "> ⚠️ **VAT position unclear** — "
+            + (f"the listing says: \"{vat_raw}\" " if vat_raw else "")
+            + "Check the legal pack before proceeding.",
             "",
         ]
     elif vat_keyword:
@@ -223,7 +239,8 @@ def _vat_str(prop: dict) -> str:
     elected = as_tristate(prop.get("vat_elected"))
     ambig   = prop.get("vat_ambiguous")
     if elected is True:
-        return "Elected ⚠️"
+        togc = togc_sentence(prop.get("vat_raw_text") or "")
+        return "Elected ⚠️ (TOGC expected)" if togc else "Elected ⚠️"
     if elected is False:
         return "Not elected ✓"
     if ambig:

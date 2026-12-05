@@ -179,6 +179,12 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
     reasons = []
     if action == "manual_check":
         reasons.append(vat_reason)
+    elif action is None and vat_elected is None and as_tristate(record.get("vat_ambiguous")):
+        # VAT mentioned but unclear, any sale type: a person reads the wording
+        raw = (record.get("vat_raw_text") or "").strip()
+        if len(raw) > 150:
+            raw = raw[:147] + "..."
+        reasons.append(f"VAT position unclear: '{raw}'" if raw else "VAT position unclear")
     if not price:
         reasons.append("no guide price")
     if not rent:

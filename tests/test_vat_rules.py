@@ -125,7 +125,7 @@ class KeywordScanTests(unittest.TestCase):
         # Before the fix both matched the elected keyword inside them.
         self.assertEqual(vat_keyword_scan("not subject to vat"), ("clear", "not subject to vat"))
         self.assertEqual(vat_keyword_scan("no option to tax"), ("clear", "no option to tax"))
-        self.assertEqual(vat_keyword_scan("the property is not opted to tax")[0], "unknown")
+        self.assertEqual(vat_keyword_scan("the property is not opted to tax")[0], "clear")
 
     def test_elected_phrases_still_match(self):
         for text, kw in [("price plus vat", "plus vat"),
