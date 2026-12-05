@@ -62,6 +62,12 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
         f"| Stage | Count |",
         f"|---|---|",
         f"| Listings found | {stats.get('listings_found', 0)} |",
+    ]
+    # Runs made before new listings were counted have None: say nothing
+    # rather than show a wrong figure.
+    if stats.get("listings_new") is not None:
+        lines.append(f"| — New (not seen in earlier runs) | {stats['listings_new']} |")
+    lines += [
         f"| Passed Tier 1 (price / type / postcode) | {stats.get('listings_t1_pass', 0)} |",
         f"| Passed Tier 2 (geography / listed / EPC) | {stats.get('listings_t2_pass', 0)} |",
         f"| Passed Tier 3 (brochure extraction) | {stats.get('listings_t3_pass', 0)} |",

@@ -28,13 +28,14 @@ from utils.config import load_config, criteria_dict
 from utils.db import (
     init_schema, create_run, complete_run, fail_run,
     upsert_sources, mark_source_success, mark_source_error,
-    insert_raw_listing, set_t1_status,
+    set_t1_status,
     insert_enriched, get_t1_passes,
     get_t2_passes,
     insert_score, get_t3_passes,
-    get_shortlist, is_seen_before,
+    get_shortlist, get_run,
     get_connection
 )
+from pipeline.ingest import IngestResult, describe, ingest_listings
 from connectors import build_registry, fetch_from_source
 from connectors.base import SearchCriteria
 from pipeline.filter import apply_t1_filters
@@ -80,7 +81,9 @@ def parse_args():
     p.add_argument("--dry-run", action="store_true",
                    help="Fetch and filter only — skip LLM calls and brochure downloads")
     p.add_argument("--skip-seen", action=argparse.BooleanOptionalAction, default=True,
-                   help="Skip listings already in the database (default: True)")
+                   help="Skip listings seen in earlier runs (default: True). "
+                        "--no-skip-seen processes them again in this run; "
+                        "earlier runs' results are kept")
     p.add_argument("--report-only", metavar="RUN_ID",
                    help="Regenerate the report for an existing run ID")
     p.add_argument("--config", default="config.yaml",
@@ -119,8 +122,7 @@ def main():
     logger.info(f"  Dry run: {args.dry_run}")
     logger.info(f"{'='*60}")
 
-    total_found = 0    # new listings inserted
-    total_fetched = 0  # everything returned by connectors, including seen ones
+    ingest = IngestResult()  # fetched / queued for this run / new across all sources
     truncated_pages = []  # (source_id, url) results pages whose extraction was cut off
 
     try:
@@ -155,20 +157,13 @@ def main():
             logger.info(f"Fetching from {sid}...")
 
             listings = fetch_from_source(sid, criteria, registry)
-            total_fetched += len(listings)
 
             extractor = getattr(registry.get(sid), "extractor", None)
             for url in getattr(extractor, "truncated_pages", []):
                 truncated_pages.append((sid, url))
 
-            new_count = 0
-            for listing in listings:
-                if args.skip_seen and is_seen_before(db, sid, listing.external_id):
-                    continue
-                listing_id = insert_raw_listing(db, run_id, listing.to_dict())
-                if listing_id:
-                    new_count += 1
-                    total_found += 1
+            result = ingest_listings(db, run_id, sid, listings, args.skip_seen)
+            ingest.add(result)
 
             if listings:
                 mark_source_success(db, sid)
@@ -176,12 +171,12 @@ def main():
                 mark_source_error(db, sid, "No listings returned")
                 logger.warning(f"  {sid}: no listings returned")
 
-            logger.info(f"  {sid}: {len(listings)} fetched, {new_count} new")
+            logger.info(f"  {sid}: {describe(result)}")
 
-        if total_fetched == 0:
+        if ingest.fetched == 0:
             raise RuntimeError("No listings fetched from any source - check logs")
 
-        logger.info(f"Total new listings: {total_found}")
+        logger.info(f"Total: {describe(ingest)}")
         if truncated_pages:
             logger.error(f"{len(truncated_pages)} results page(s) were cut off at the "
                          f"token limit; listings on them may be missing:")
@@ -237,8 +232,8 @@ def main():
 
         if args.dry_run:
             logger.info("\nDry run — stopping before Tier 3 (no LLM calls)")
-            _print_summary(run_id, total_found, len(pending), t1_pass, t2_pass, 0, 0)
-            complete_run(db, run_id, notes="dry-run")
+            _print_summary(run_id, ingest, len(pending), t1_pass, t2_pass, 0, 0)
+            complete_run(db, run_id, notes="dry-run", listings_new=ingest.new)
             return
 
         # ── TIER 3 ───────────────────────────────────────────────────────────
@@ -316,7 +311,8 @@ def main():
         shortlist = get_shortlist(db, run_id)
 
         stats = {
-            "listings_found":       total_found,
+            "listings_found":       ingest.queued,
+            "listings_new":         ingest.new,
             "listings_t1_pass":     t1_pass,
             "listings_t2_pass":     t2_pass,
             "listings_t3_pass":     t3_pass,
@@ -326,9 +322,9 @@ def main():
         }
 
         report_path = write_report(shortlist, run_id, stats, config.reports_dir)
-        complete_run(db, run_id)
+        complete_run(db, run_id, listings_new=ingest.new)
 
-        _print_summary(run_id, total_found, len(pending), t1_pass, t2_pass, t3_pass, shortlisted)
+        _print_summary(run_id, ingest, len(pending), t1_pass, t2_pass, t3_pass, shortlisted)
         logger.info(f"\n✓ Report: {report_path}\n")
 
     except KeyboardInterrupt:
@@ -341,12 +337,13 @@ def main():
         sys.exit(1)
 
 
-def _print_summary(run_id, found, pending, t1, t2, t3, shortlisted):
+def _print_summary(run_id, ingest, pending, t1, t2, t3, shortlisted):
     logger.info(f"""
 {'='*60}
   Run {run_id} complete
   {'─'*40}
-  Fetched:      {found}
+  Fetched:      {ingest.fetched}
+  Queued:       {ingest.queued} ({ingest.new} new)
   T1 filter:    {t1}/{pending} passed
   T2 enrich:    {t2}/{t1} passed
   T3 extract:   {t3}/{t2} passed
@@ -357,18 +354,13 @@ def _print_summary(run_id, found, pending, t1, t2, t3, shortlisted):
 def _regenerate_report(run_id: str, config):
     """Regenerate the markdown report for an existing run."""
     db = config.db_path
-    conn = get_connection(db)
-    run = conn.execute(
-        "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-    ).fetchone()
-    conn.close()
+    stats = get_run(db, run_id)   # listings_new is None for runs before it was recorded
 
-    if not run:
+    if not stats:
         print(f"Run {run_id} not found in database")
         sys.exit(1)
 
     shortlist = get_shortlist(db, run_id)
-    stats = dict(run)
     report_path = write_report(shortlist, run_id, stats, config.reports_dir)
     print(f"Report regenerated: {report_path}")
 
