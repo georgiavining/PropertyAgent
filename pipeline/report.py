@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.score import NARRATIVE_FAILED
 from utils.prices import format_price
 from utils.vat import as_tristate, togc_sentence
 
@@ -48,8 +49,9 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
     pursue  = sum(1 for p in shortlist if p.get("recommendation") == "pursue")
     monitor = sum(1 for p in shortlist if p.get("recommendation") == "monitor")
     manual  = sum(1 for p in shortlist if p.get("recommendation") == "manual_check")
+    failed  = sum(1 for p in shortlist if _narrative_failed(p))
 
-    return [
+    lines = [
         f"# Property search report — {date_str}",
         "",
         f"**Run ID:** `{run_id}`  ",
@@ -68,11 +70,31 @@ def _header(run_id, date_str, stats, shortlist) -> list[str]:
         f"| — Monitor | {monitor} |",
         f"| — Needs manual check | {manual} |",
         "",
+    ]
+    if failed:
+        lines += [
+            f"> ❌ **Automated assessment unavailable for {failed} shortlisted "
+            f"propert{'y' if failed == 1 else 'ies'}** — marked _(unassessed)_ below. "
+            "Their scores, figures and warnings come from structured data; "
+            "review them manually.",
+            "",
+        ]
+    truncated = stats.get("truncated_pages") or []
+    if truncated:
+        lines += [
+            f"> ❌ **{len(truncated)} results page(s) were cut off during extraction** — "
+            "listings on them may be missing from this run:",
+            ">",
+        ]
+        lines += [f"> - {sid}: {url}" for sid, url in truncated]
+        lines.append("")
+    lines += [
         "---",
         "",
         "## Shortlisted properties",
         "",
     ]
+    return lines
 
 
 def _property_section(index: int, prop: dict) -> list[str]:
@@ -84,10 +106,13 @@ def _property_section(index: int, prop: dict) -> list[str]:
     wault = prop.get("wault_years")
     wault_str = f"{wault:.1f} years" if wault else "Unknown"
 
+    failed = _narrative_failed(prop)
+    unassessed = " (unassessed)" if failed else ""
+
     lines = [
         f"## {index}. {prop.get('title', 'Unknown property')}",
         "",
-        f"**Recommendation: {rec_emoji} {rec}**  ",
+        f"**Recommendation: {rec_emoji} {rec}{unassessed}**  ",
         f"**Score:** {prop.get('total_score', 0):.0f}/100",
         "",
         "### Key facts",
@@ -113,7 +138,20 @@ def _property_section(index: int, prop: dict) -> list[str]:
     ]
 
     # Headline and narrative
-    if prop.get("headline"):
+    if failed:
+        prefix = "Automated assessment unavailable: "
+        headline = prop.get("headline") or ""
+        reason = headline[len(prefix):] if headline.startswith(prefix) else ""
+        lines += [
+            "### Assessment",
+            "",
+            "> ❌ **Automated assessment unavailable**"
+            + (f" ({reason})" if reason else "")
+            + " — the recommendation is from the score alone. Figures and warnings "
+            "here come from structured data; review the listing manually.",
+            "",
+        ]
+    elif prop.get("headline"):
         lines += [
             "### Assessment",
             "",
@@ -246,6 +284,13 @@ def _vat_str(prop: dict) -> str:
     if ambig:
         return "Ambiguous — check legal pack"
     return "Not confirmed"
+
+
+def _narrative_failed(prop: dict) -> bool:
+    if prop.get("t4_status") == NARRATIVE_FAILED:
+        return True
+    # Rows written before t4_status recorded the failure
+    return (prop.get("headline") or "").startswith("Narrative generation failed")
 
 
 def _res_value_str(prop: dict) -> str:

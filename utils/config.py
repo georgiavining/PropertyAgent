@@ -31,6 +31,7 @@ class LLMConfig:
     narrative_model: str
     narrative_escalation_model: str
     escalate_on: list[str]
+    narrative_max_tokens: int = 4000
 
 
 @dataclass
@@ -80,6 +81,7 @@ def load_config(path: str = "config.yaml") -> Config:
             narrative_model=llm["narrative_model"],
             narrative_escalation_model=llm["narrative_escalation_model"],
             escalate_on=llm.get("escalate_on", []),
+            narrative_max_tokens=int(llm.get("narrative_max_tokens", 4000)),
         ),
         reports_dir=out["reports_dir"],
         brochures_dir=out["brochures_dir"],

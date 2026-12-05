@@ -6,7 +6,9 @@ generate_narrative() is the one LLM call that does actual reasoning.
  
 import json
 import logging
+import re
 
+from pipeline.llm import NARRATIVE_MAX_TOKENS, LLMRefusalError, LLMTruncatedError
 from utils.vat import as_tristate, listing_vat_keyword, vat_action, vat_rule
  
 logger = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ FLAGS (note prominently, not automatic disqualifiers):
 - Leasehold with short unexpired term: flag lease extension cost/risk
  
 RESPONSE FORMAT: Return valid JSON only — no preamble, no markdown.
+Keep it short: headline one sentence, opportunity_summary 2-3 sentences,
+at most 4 items in each list, and narrative one paragraph of at most 150 words.
 {
   "recommendation": "pursue" | "monitor" | "pass",
   "headline": "<one sentence>",
@@ -220,6 +224,9 @@ def _should_escalate(record: dict, escalate_on: list[str]) -> bool:
     return False
  
  
+NARRATIVE_FAILED = "narrative_failed"
+
+
 def generate_narrative(
     record: dict,
     scores: dict,
@@ -227,46 +234,80 @@ def generate_narrative(
     narrative_model: str,
     escalation_model: str,
     escalate_on: list[str],
+    max_tokens: int = NARRATIVE_MAX_TOKENS,
 ) -> dict:
     """
     Generate investment narrative using LLM.
     Returns a dict with headline, opportunity_summary, key_risks,
     uplift_angles, dd_flags, narrative, narrative_model.
+    max_tokens applies to whichever model runs, the escalation model included.
+    If no usable narrative comes back, returns narrative_failed() instead:
+    t4_status 'narrative_failed' and a headline giving the reason.
     """
+    lid = record.get("listing_id", "?")
     model = escalation_model if _should_escalate(record, escalate_on) else narrative_model
-    logger.info(f"[t4] Generating narrative with {model}")
- 
+    logger.info(f"[t4] [{lid}] Generating narrative with {model} (max_tokens={max_tokens})")
+
     # Build a structured summary of everything we know
     record_summary = _build_record_summary(record, scores)
- 
+
     prompt = f"""Assess this commercial property investment opportunity against the strategy.
- 
+
 Property data:
 {record_summary}
- 
+
 Return JSON as specified."""
- 
+
     try:
-        import re
-        response = llm_client.reason(prompt, model=model, system=NARRATIVE_SYSTEM_PROMPT)
-        clean = re.sub(r"```(?:json)?", "", response).strip()
-        result = json.loads(clean)
-        result["narrative_model"] = model
-        return result
+        response = llm_client.reason(
+            prompt, model=model, system=NARRATIVE_SYSTEM_PROMPT, max_tokens=max_tokens,
+        )
+    except LLMTruncatedError as e:
+        logger.error(
+            f"[t4] [{lid}] Narrative TRUNCATED: {e.model} hit max_tokens={e.max_tokens} "
+            f"(output_tokens={e.output_tokens}, {len(e.partial_text)} chars received). "
+            f"Raise llm.narrative_max_tokens in config.yaml."
+        )
+        return narrative_failed(scores, model, "response truncated at token limit")
+    except LLMRefusalError as e:
+        logger.error(f"[t4] [{lid}] Narrative REFUSED by {e.model} (category={e.category})")
+        return narrative_failed(scores, model, "model declined the request")
     except Exception as e:
-        logger.warning(f"[t4] Narrative generation failed: {e}")
-        return {
-            "recommendation":      scores.get("recommendation", "monitor"),
-            "headline":            "Narrative generation failed — manual review required",
-            "opportunity_summary": "",
-            "key_risks":           [],
-            "uplift_angles":       [],
-            "dd_flags":            ["Manual review required — LLM narrative failed"],
-            "narrative":           "",
-            "narrative_model":     model,
-        }
- 
- 
+        logger.error(f"[t4] [{lid}] Narrative API call FAILED on {model}: {type(e).__name__}: {e}")
+        return narrative_failed(scores, model, "model call failed")
+
+    clean = re.sub(r"```(?:json)?", "", response).strip()
+    try:
+        result = json.loads(clean)
+    except json.JSONDecodeError as e:
+        logger.error(
+            f"[t4] [{lid}] Narrative INVALID JSON from {model} "
+            f"(complete reply, {len(clean)} chars): {e}. Start: {clean[:120]!r}"
+        )
+        return narrative_failed(scores, model, "model returned invalid JSON")
+    if not isinstance(result, dict):
+        logger.error(f"[t4] [{lid}] Narrative from {model} is {type(result).__name__}, not an object")
+        return narrative_failed(scores, model, "model returned invalid JSON")
+
+    result["narrative_model"] = model
+    return result
+
+
+def narrative_failed(scores: dict, model: str, reason: str) -> dict:
+    """The narrative fields for a listing whose narrative could not be generated."""
+    return {
+        "recommendation":      scores.get("recommendation", "monitor"),
+        "headline":            f"Automated assessment unavailable: {reason}",
+        "opportunity_summary": "",
+        "key_risks":           [],
+        "uplift_angles":       [],
+        "dd_flags":            [],
+        "narrative":           "",
+        "narrative_model":     model,
+        "t4_status":           NARRATIVE_FAILED,
+    }
+
+
 def _build_record_summary(record: dict, scores: dict) -> str:
     """Build a concise text summary of the property for the LLM prompt."""
     from utils.prices import format_price

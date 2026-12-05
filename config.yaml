@@ -90,6 +90,11 @@ llm:
   # For investment narrative (Tier 4)
   narrative_model: "claude-sonnet-4-6"
 
+  # Output cap for every narrative call, the escalation model's included.
+  # A reply that hits it is logged as TRUNCATED and the listing is marked
+  # unassessed in the report.
+  narrative_max_tokens: 4000
+
   # Escalate to Opus when these conditions are met
   narrative_escalation_model: "claude-opus-4-6"
   escalate_on:

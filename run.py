@@ -40,8 +40,8 @@ from connectors.base import SearchCriteria
 from pipeline.filter import apply_t1_filters
 from pipeline.enrich import enrich_listing
 from pipeline.extract import extract_listing, ListingPageFetcher
-from pipeline.tiers import record_t3_result, manual_check_headline
-from pipeline.score import calculate_scores, generate_narrative
+from pipeline.tiers import apply_narrative, record_t3_result, manual_check_headline
+from pipeline.score import NARRATIVE_FAILED, calculate_scores, generate_narrative
 from pipeline.report import write_report
 from pipeline.llm import LLMClient
 
@@ -121,6 +121,7 @@ def main():
 
     total_found = 0    # new listings inserted
     total_fetched = 0  # everything returned by connectors, including seen ones
+    truncated_pages = []  # (source_id, url) results pages whose extraction was cut off
 
     try:
         # Build connector registry and LLM client
@@ -156,6 +157,10 @@ def main():
             listings = fetch_from_source(sid, criteria, registry)
             total_fetched += len(listings)
 
+            extractor = getattr(registry.get(sid), "extractor", None)
+            for url in getattr(extractor, "truncated_pages", []):
+                truncated_pages.append((sid, url))
+
             new_count = 0
             for listing in listings:
                 if args.skip_seen and is_seen_before(db, sid, listing.external_id):
@@ -177,6 +182,11 @@ def main():
             raise RuntimeError("No listings fetched from any source - check logs")
 
         logger.info(f"Total new listings: {total_found}")
+        if truncated_pages:
+            logger.error(f"{len(truncated_pages)} results page(s) were cut off at the "
+                         f"token limit; listings on them may be missing:")
+            for sid, url in truncated_pages:
+                logger.error(f"  {sid}: {url}")
 
         # ── TIER 1 ───────────────────────────────────────────────────────────
         logger.info("\n── Stage: Tier 1 filter ─────────────────────────────")
@@ -270,6 +280,7 @@ def main():
         logger.info("\n── Stage: Tier 4 scoring ────────────────────────────")
         t3_passes = get_t3_passes(db, run_id)
         shortlisted = 0
+        narratives_failed = 0
 
         for listing in t3_passes:
             lid = listing["listing_id"]
@@ -282,12 +293,11 @@ def main():
                     config.llm.narrative_model,
                     config.llm.narrative_escalation_model,
                     config.llm.escalate_on,
+                    max_tokens=config.llm.narrative_max_tokens,
                 )
-                llm_view = narrative.pop("recommendation", None)
-                if llm_view and llm_view != scores["recommendation"]:
-                    logger.warning(f"  [{lid}] LLM suggests '{llm_view}', "
-                                   f"scoring says '{scores['recommendation']}'")
-                scores.update(narrative)
+                apply_narrative(scores, narrative, lid)
+                if scores.get("t4_status") == NARRATIVE_FAILED:
+                    narratives_failed += 1
                 shortlisted += 1
             elif scores["recommendation"] == "manual_check":
                 scores["headline"] = manual_check_headline(scores)
@@ -297,6 +307,9 @@ def main():
             insert_score(db, run_id, lid, scores)
 
         logger.info(f"Tier 4: {shortlisted} shortlisted from {len(t3_passes)}")
+        if narratives_failed:
+            logger.error(f"Tier 4: narrative failed for {narratives_failed} of "
+                         f"{shortlisted} shortlisted listing(s) — see errors above")
 
         # ── REPORT ───────────────────────────────────────────────────────────
         logger.info("\n── Stage: Report ────────────────────────────────────")
@@ -308,6 +321,8 @@ def main():
             "listings_t2_pass":     t2_pass,
             "listings_t3_pass":     t3_pass,
             "listings_shortlisted": shortlisted,
+            "narratives_failed":    narratives_failed,
+            "truncated_pages":      truncated_pages,
         }
 
         report_path = write_report(shortlist, run_id, stats, config.reports_dir)

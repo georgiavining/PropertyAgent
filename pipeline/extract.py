@@ -14,6 +14,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable
 
+from pipeline.llm import LLMTruncatedError
 from utils.vat import as_tristate, togc_sentence, vat_action, vat_text_check
 
 logger = logging.getLogger(__name__)
@@ -141,8 +142,11 @@ def extract_listing(
 
     # 5 — LLM extraction
     try:
-        extracted = _llm_extract(text, llm_client, extraction_model)
+        extracted = _llm_extract(text, llm_client, extraction_model, listing.get("listing_id"))
+        truncated = extracted.pop("extraction_truncated", False)
         data.update(extracted)
+        if truncated:
+            _add_note(data, "LLM extraction truncated at token limit")
         data["extraction_model"] = extraction_model
         data["extraction_confidence"] = extracted.get("confidence", "low")
     except Exception as e:
@@ -623,12 +627,23 @@ def _quick_keyword_extract(text: str, listing: dict) -> dict:
 
 # ── LLM extraction ────────────────────────────────────────────────────────────
 
-def _llm_extract(text: str, llm_client, model: str) -> dict:
+def _llm_extract(text: str, llm_client, model: str, listing_id: str | None = None) -> dict:
     """Call the LLM and parse the JSON response."""
     prompt = EXTRACTION_PROMPT.format(brochure_text=text[:10000])
     logger.debug(f"[t3] Sending {len(prompt)} chars to LLM")
 
-    response = llm_client.extract(prompt, model=model)
+    try:
+        response = llm_client.extract(prompt, model=model)
+    except LLMTruncatedError as e:
+        logger.error(
+            f"[t3] [{listing_id}] Extraction TRUNCATED: {e.model} hit max_tokens="
+            f"{e.max_tokens} ({len(e.partial_text)} chars). Using the fields that "
+            f"came back complete only."
+        )
+        clean = re.sub(r"```(?:json)?", "", e.partial_text).strip()
+        data = _partial_json_extract(clean)
+        data["extraction_truncated"] = True
+        return data
     logger.debug(f"[t3] LLM response ({len(response)} chars): {response}")
 
     # Strip markdown fences if present
