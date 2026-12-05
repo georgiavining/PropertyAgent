@@ -107,7 +107,7 @@ llm:
 output:
   reports_dir: "reports"
   brochures_dir: "data/brochures"
-  db_path: "data/test4.db"
+  db_path: "data/properties.db"
 
 # Run behaviour
 run:
