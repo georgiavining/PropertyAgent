@@ -35,6 +35,12 @@ class LLMConfig:
 
 
 @dataclass
+class DashboardConfig:
+    client_name: str | None = None   # None: the dashboard shows "Unknown"
+    title: str | None = None
+
+
+@dataclass
 class Config:
     search_criteria: SearchCriteria
     sources: list[dict]
@@ -46,6 +52,7 @@ class Config:
     request_delay_seconds: float
     user_agent: str
     max_listing_page_fetches: int = 20
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
 
 
 def load_config(path: str = "config.yaml") -> Config:
@@ -57,6 +64,7 @@ def load_config(path: str = "config.yaml") -> Config:
     llm = raw["llm"]
     out = raw["output"]
     run = raw["run"]
+    dash = raw.get("dashboard") or {}
 
     return Config(
         search_criteria=SearchCriteria(
@@ -90,7 +98,19 @@ def load_config(path: str = "config.yaml") -> Config:
         request_delay_seconds=run["request_delay_seconds"],
         user_agent=run["user_agent"],
         max_listing_page_fetches=run.get("max_listing_page_fetches", 20),
+        dashboard=DashboardConfig(
+            client_name=_text_or_none(dash.get("client_name")),
+            title=_text_or_none(dash.get("title")),
+        ),
     )
+
+
+def _text_or_none(value) -> str | None:
+    """A config string, or None if missing or blank."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def criteria_dict(sc: SearchCriteria) -> dict:

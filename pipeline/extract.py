@@ -15,13 +15,10 @@ from datetime import datetime
 from typing import Callable
 
 from pipeline.llm import LLMRefusalError, LLMTruncatedError
+from utils.statuses import MODEL_FAILED  # noqa: F401  (re-exported)
 from utils.vat import as_tristate, togc_sentence, vat_action, vat_text_check
 
 logger = logging.getLogger(__name__)
-
-# t3_status for a listing whose model call failed or gave nothing usable.
-# Code checks still ran; Tier 4 sends it to manual check (or rejects it).
-MODEL_FAILED = "model_failed"
 
 
 class ExtractionModelError(Exception):

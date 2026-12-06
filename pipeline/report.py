@@ -8,10 +8,13 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from pipeline.extract import MODEL_FAILED
-from pipeline.score import NARRATIVE_FAILED
+from utils import display
+from utils.display import (
+    listed_str as _listed_str, narrative_failed as _narrative_failed,
+    parse_json_list as _parse_json_list, vat_str as _vat_str,
+)
+from utils.statuses import MODEL_FAILED
 from utils.prices import format_price
-from utils.vat import as_tristate, togc_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -218,54 +221,9 @@ def _property_section(index: int, prop: dict) -> list[str]:
         lines += [f"- {d}" for d in dd_flags]
         lines.append("")
 
-    # WAULT / lease warning box
-    if prop.get("wault_flag"):
-        lines += [
-            "> ⚠️ **Short lease / holding over** — uplift thesis required before proceeding.",
-            "",
-        ]
-
-    if prop.get("listed_flag"):
-        grade = prop.get("listed_grade", "unknown grade")
-        lines += [
-            f"> 🏛️ **Listed building** (Grade {grade}) — additional consent requirements apply.",
-            "",
-        ]
-
-    # VAT warnings (database values are 1 / 0 / None)
-    vat_elected = as_tristate(prop.get("vat_elected"))
-    vat_keyword = prop.get("is_auction") and prop.get("vat_keyword_flag") == "elected"
-    togc = togc_sentence(prop.get("vat_raw_text") or "")
-    vat_raw = (prop.get("vat_raw_text") or "").strip()
-    if vat_elected is True and togc:
-        lines += [
-            "> ⚠️ **VAT elected — TOGC expected.** The listing says: "
-            f"\"{togc}\" Confirm with the legal pack that the TOGC conditions "
-            "will be met before proceeding.",
-            "",
-        ]
-    elif vat_elected is True:
-        lines += [
-            "> ⚠️ **VAT elected** — confirm VAT treatment before proceeding.",
-            "",
-        ]
-    elif vat_elected is None and as_tristate(prop.get("vat_ambiguous")):
-        lines += [
-            "> ⚠️ **VAT position unclear** — "
-            + (f"the listing says: \"{vat_raw}\" " if vat_raw else "")
-            + "Check the legal pack before proceeding.",
-            "",
-        ]
-    elif vat_keyword:
-        lines += [
-            "> ⚠️ **VAT election wording in listing text** — confirm VAT treatment before bidding at auction.",
-            "",
-        ]
-    elif prop.get("is_auction") and vat_elected is None:
-        lines += [
-            "> ⚠️ **VAT status unconfirmed** — confirm before bidding at auction.",
-            "",
-        ]
+    # Warning boxes: lease, listed building, VAT (rules in utils/display.py)
+    for kind, detail in display.property_warnings(prop):
+        lines += [_warning_box(kind, detail), ""]
 
     # Links
     lines += [
@@ -278,6 +236,30 @@ def _property_section(index: int, prop: dict) -> list[str]:
 
     lines += ["", "---", ""]
     return lines
+
+
+def _warning_box(kind: str, detail) -> str:
+    if kind == display.SHORT_LEASE:
+        return "> ⚠️ **Short lease / holding over** — uplift thesis required before proceeding."
+    if kind == display.LISTED:
+        return (f"> 🏛️ **Listed building** (Grade {detail}) — "
+                "additional consent requirements apply.")
+    if kind == display.VAT_TOGC:
+        return ("> ⚠️ **VAT elected — TOGC expected.** The listing says: "
+                f"\"{detail}\" Confirm with the legal pack that the TOGC conditions "
+                "will be met before proceeding.")
+    if kind == display.VAT_ELECTED:
+        return "> ⚠️ **VAT elected** — confirm VAT treatment before proceeding."
+    if kind == display.VAT_UNCLEAR:
+        return ("> ⚠️ **VAT position unclear** — "
+                + (f"the listing says: \"{detail}\" " if detail else "")
+                + "Check the legal pack before proceeding.")
+    if kind == display.VAT_KEYWORD:
+        return ("> ⚠️ **VAT election wording in listing text** — "
+                "confirm VAT treatment before bidding at auction.")
+    if kind == display.VAT_UNCONFIRMED:
+        return "> ⚠️ **VAT status unconfirmed** — confirm before bidding at auction."
+    raise ValueError(f"Unknown warning kind: {kind}")
 
 
 def _footer(stats: dict) -> list[str]:
@@ -309,33 +291,6 @@ def _location_str(prop: dict) -> str:
     return loc
 
 
-def _listed_str(prop: dict) -> str:
-    if not prop.get("is_listed"):
-        return "No"
-    grade = prop.get("listed_grade")
-    return f"Yes — Grade {grade}" if grade else "Yes"
-
-
-def _vat_str(prop: dict) -> str:
-    elected = as_tristate(prop.get("vat_elected"))
-    ambig   = prop.get("vat_ambiguous")
-    if elected is True:
-        togc = togc_sentence(prop.get("vat_raw_text") or "")
-        return "Elected ⚠️ (TOGC expected)" if togc else "Elected ⚠️"
-    if elected is False:
-        return "Not elected ✓"
-    if ambig:
-        return "Ambiguous — check legal pack"
-    return "Not confirmed"
-
-
-def _narrative_failed(prop: dict) -> bool:
-    if prop.get("t4_status") == NARRATIVE_FAILED:
-        return True
-    # Rows written before t4_status recorded the failure
-    return (prop.get("headline") or "").startswith("Narrative generation failed")
-
-
 def _res_value_str(prop: dict) -> str:
     psf = prop.get("residential_value_psf")
     if psf is None:
@@ -343,14 +298,3 @@ def _res_value_str(prop: dict) -> str:
     status = "✓" if psf >= 280 else "⚠️ below threshold"
     return f"£{psf:.0f} {status}"
 
-
-def _parse_json_list(val) -> list:
-    if isinstance(val, list):
-        return val
-    if isinstance(val, str):
-        try:
-            parsed = json.loads(val)
-            return parsed if isinstance(parsed, list) else []
-        except Exception:
-            return []
-    return []

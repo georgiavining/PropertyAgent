@@ -6,6 +6,7 @@ without importing run.py.
 import logging
 from dataclasses import dataclass
 
+from utils.statuses import NARRATIVE_FAILED
 from utils.db import insert_extracted, mark_listing_auction
 
 logger = logging.getLogger(__name__)
@@ -61,12 +62,17 @@ def manual_check_headline(scores: dict) -> str:
 def apply_narrative(scores: dict, narrative: dict, listing_id: str = "?") -> dict:
     """
     Merge a narrative into the scores. The score-based recommendation stands:
-    the model's own view is only logged when it differs. A failed narrative
-    carries t4_status 'narrative_failed', which the report shows as unassessed.
+    the model's own view is logged when it differs and stored as
+    narrative_recommendation, so a contradiction can be shown later.
+    A failed narrative carries t4_status 'narrative_failed', which the report
+    shows as unassessed; its recommendation is the score's own, copied by
+    narrative_failed(), so nothing is stored for it.
     """
     narrative = dict(narrative)
     llm_view = narrative.pop("recommendation", None)
-    if llm_view and llm_view != scores.get("recommendation"):
+    failed = narrative.get("t4_status") == NARRATIVE_FAILED
+    scores["narrative_recommendation"] = None if failed else llm_view
+    if not failed and llm_view and llm_view != scores.get("recommendation"):
         logger.warning(f"  [{listing_id}] LLM suggests '{llm_view}', "
                        f"scoring says '{scores.get('recommendation')}'")
     scores.update(narrative)

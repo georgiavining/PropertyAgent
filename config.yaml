@@ -109,6 +109,12 @@ output:
   brochures_dir: "data/brochures"
   db_path: "data/properties.db"
 
+# Local dashboard (streamlit run dashboard/app.py)
+# Leave a value empty to show "Unknown".
+dashboard:
+  client_name:
+  title:
+
 # Run behaviour
 run:
   max_results_per_source: 50

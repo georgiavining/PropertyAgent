@@ -1,0 +1,7 @@
+# Keep the dashboard local: listen on this machine only, send no usage stats.
+[server]
+address = "localhost"
+
+[browser]
+serverAddress = "localhost"
+gatherUsageStats = false

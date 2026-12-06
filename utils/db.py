@@ -135,6 +135,7 @@ def init_schema(db_path: str) -> None:
             dd_flags        TEXT,    -- JSON array
             narrative       TEXT,
             narrative_model TEXT,
+            narrative_recommendation TEXT,   -- the model's own view; NULL if failed or not recorded
             t4_status       TEXT NOT NULL DEFAULT 'pending',
             review_status   TEXT DEFAULT 'new',
             reviewed_at     TEXT
@@ -150,6 +151,9 @@ def init_schema(db_path: str) -> None:
             conn.execute("ALTER TABLE extracted_data ADD COLUMN extraction_error TEXT")
         if "location_override" not in columns:
             conn.execute("ALTER TABLE extracted_data ADD COLUMN location_override TEXT")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(scores)")}
+        if "narrative_recommendation" not in columns:
+            conn.execute("ALTER TABLE scores ADD COLUMN narrative_recommendation TEXT")
 
     if _has_old_raw_listings_constraint(db_path):
         _migrate_raw_listings(db_path)
@@ -476,8 +480,8 @@ def insert_score(db_path: str, run_id: str, listing_id: str, data: dict) -> None
                 wault_flag, listed_flag, location_pass, residential_value_pass,
                 total_score, recommendation, headline, opportunity_summary,
                 key_risks, uplift_angles, dd_flags, narrative,
-                narrative_model, t4_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                narrative_model, narrative_recommendation, t4_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             listing_id, run_id,
             data.get("yield_on_guide"), data.get("yield_on_purchase"),
@@ -498,6 +502,7 @@ def insert_score(db_path: str, run_id: str, listing_id: str, data: dict) -> None
             json.dumps(data.get("dd_flags", [])),
             data.get("narrative"),
             data.get("narrative_model"),
+            data.get("narrative_recommendation"),
             data.get("t4_status", "pass")
         ))
 

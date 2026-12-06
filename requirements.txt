@@ -7,3 +7,4 @@ openai>=1.14       # used for Ollama's OpenAI-compatible endpoint
 python-dotenv>=1.0
 pyyaml>=6.0
 playwright>=1.40   # optional — only needed for JS-heavy portals
+streamlit>=1.40   # local dashboard only (dashboard/app.py)

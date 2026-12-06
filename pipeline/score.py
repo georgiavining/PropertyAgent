@@ -8,7 +8,7 @@ import json
 import logging
 import re
 
-from pipeline.extract import MODEL_FAILED
+from utils.statuses import MODEL_FAILED, NARRATIVE_FAILED  # noqa: F401  (re-exported)
 from pipeline.llm import NARRATIVE_MAX_TOKENS, LLMRefusalError, LLMTruncatedError
 from utils.vat import as_tristate, listing_vat_keyword, vat_action, vat_rule
  
@@ -231,9 +231,6 @@ def _should_escalate(record: dict, escalate_on: list[str]) -> bool:
     return False
  
  
-NARRATIVE_FAILED = "narrative_failed"
-
-
 def generate_narrative(
     record: dict,
     scores: dict,
