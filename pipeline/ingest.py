@@ -5,13 +5,16 @@ Every fetched listing gets its own row in the run (unless skip_seen drops ones
 seen in earlier runs), so each run processes everything it fetched without
 touching earlier runs' rows. Counts distinguish what was queued for this run
 from what is genuinely new.
+
+skip_seen never drops a listing whose latest Tier 3 extraction model call
+failed: it is queued again so the extraction is retried.
 """
 
 import hashlib
 import logging
 from dataclasses import dataclass
 
-from utils.db import insert_raw_listing, is_seen_before
+from utils.db import insert_raw_listing, is_seen_before, needs_t3_retry
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +25,7 @@ class IngestResult:
     queued: int = 0          # rows inserted for this run
     new: int = 0             # queued and not seen in any earlier run
     skipped_seen: int = 0    # dropped because skip_seen was on
+    retried: int = 0         # seen before, queued again: last extraction model call failed
     duplicates: int = 0      # same listing twice in this run's fetch
     derived_ids: int = 0     # listings with no external ID from the source
 
@@ -80,9 +84,12 @@ def ingest_listings(db: str, run_id: str, source_id: str, listings,
         data["external_id"] = external_id
 
         seen = is_seen_before(db, source_id, external_id, exclude_run_id=run_id)
+        retry = False
         if seen and skip_seen:
-            result.skipped_seen += 1
-            continue
+            retry = needs_t3_retry(db, source_id, external_id, exclude_run_id=run_id)
+            if not retry:
+                result.skipped_seen += 1
+                continue
 
         if insert_raw_listing(db, run_id, data) is None:
             result.duplicates += 1
@@ -91,6 +98,10 @@ def ingest_listings(db: str, run_id: str, source_id: str, listings,
             continue
 
         result.queued += 1
+        if retry:
+            result.retried += 1
+            logger.info(f"  {source_id}: retrying {external_id!r}: last extraction "
+                        f"model call failed ({label})")
         if not seen:
             result.new += 1
 
@@ -102,6 +113,8 @@ def describe(result: IngestResult) -> str:
              f"{result.new} new"]
     if result.queued != result.new:
         parts.append(f"{result.queued - result.new} seen before, reprocessed")
+    if result.retried:
+        parts.append(f"{result.retried} retried after a failed extraction")
     if result.skipped_seen:
         parts.append(f"{result.skipped_seen} seen before, skipped")
     if result.duplicates:

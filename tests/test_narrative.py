@@ -8,6 +8,7 @@ returns canned responses.
 
 import json
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -217,6 +218,35 @@ class NarrativeTests(unittest.TestCase):
                                  "headline": "x"})
         self.assertEqual(scores["recommendation"], "pursue")
         self.assertEqual(scores["t4_status"], NARRATIVE_FAILED)
+        # A failed narrative's recommendation is the score's own: not stored
+        self.assertIsNone(scores["narrative_recommendation"])
+
+    def test_apply_narrative_stores_model_view(self):
+        scores = {"recommendation": "pursue", "t4_status": "scored"}
+        with self.assertLogs("pipeline.tiers", level="WARNING"):
+            apply_narrative(scores, dict(NARRATIVE, recommendation="pass"))
+        self.assertEqual(scores["recommendation"], "pursue")
+        self.assertEqual(scores["narrative_recommendation"], "pass")
+
+    def test_narrative_recommendation_saved(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db = str(tmp / "test.db")
+        init_schema(db)
+        upsert_sources(db, [{"id": "rightmove_commercial", "name": "Rightmove Commercial"}])
+        run_id = create_run(db)
+        lid = insert_raw_listing(db, run_id, {"source_id": "rightmove_commercial",
+                                              "external_id": "N1", "url": "https://example.invalid/N1"})
+        insert_enriched(db, run_id, lid, {"t2_status": "pass"})
+        record_t3_result(db, run_id, {"listing_id": lid}, "pass", {})
+        scores = {"recommendation": "monitor", "t4_status": "scored", "total_score": 50.0}
+        apply_narrative(scores, dict(NARRATIVE, recommendation="monitor"))
+        insert_score(db, run_id, lid, scores)
+        self.assertEqual(get_shortlist(db, run_id)[0]["recommendation"], "monitor")
+        conn = sqlite3.connect(db)
+        self.addCleanup(conn.close)
+        stored = conn.execute("SELECT narrative_recommendation FROM scores").fetchone()[0]
+        self.assertEqual(stored, "monitor")
 
 
 # ── Results-page extraction ───────────────────────────────────────────────────

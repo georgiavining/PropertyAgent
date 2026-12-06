@@ -8,6 +8,7 @@ import json
 import logging
 import re
 
+from utils.statuses import MODEL_FAILED, NARRATIVE_FAILED  # noqa: F401  (re-exported)
 from pipeline.llm import NARRATIVE_MAX_TOKENS, LLMRefusalError, LLMTruncatedError
 from utils.vat import as_tristate, listing_vat_keyword, vat_action, vat_rule
  
@@ -195,6 +196,12 @@ def calculate_scores(record: dict, criteria: dict) -> dict:
         reasons.append("no passing rent")
     if not scores["location_pass"]:
         reasons.append("location classified as city_centre")
+    # Extraction model failed: the figures above come from code checks only,
+    # so it can never be pursue or monitor; hard fails above still reject it
+    if record.get("t3_status") == MODEL_FAILED:
+        error = record.get("extraction_error") or "unknown error"
+        reasons.insert(0, f"Tier 3 extraction failed ({error})")
+        scores["recommendation"] = "manual_check"
     scores["manual_check_reasons"] = reasons
     if scores["recommendation"] != "pass" and reasons:
         scores["recommendation"] = "manual_check"
@@ -224,9 +231,6 @@ def _should_escalate(record: dict, escalate_on: list[str]) -> bool:
     return False
  
  
-NARRATIVE_FAILED = "narrative_failed"
-
-
 def generate_narrative(
     record: dict,
     scores: dict,

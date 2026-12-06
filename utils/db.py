@@ -108,7 +108,9 @@ def init_schema(db_path: str) -> None:
             extraction_model TEXT,
             extraction_confidence TEXT,
             t3_status       TEXT NOT NULL DEFAULT 'pending',
-            t3_notes        TEXT
+            t3_notes        TEXT,
+            extraction_error TEXT,
+            location_override TEXT   -- why a code check changed the model's location_type
         );
 
         CREATE TABLE IF NOT EXISTS scores (
@@ -133,6 +135,7 @@ def init_schema(db_path: str) -> None:
             dd_flags        TEXT,    -- JSON array
             narrative       TEXT,
             narrative_model TEXT,
+            narrative_recommendation TEXT,   -- the model's own view; NULL if failed or not recorded
             t4_status       TEXT NOT NULL DEFAULT 'pending',
             review_status   TEXT DEFAULT 'new',
             reviewed_at     TEXT
@@ -143,6 +146,14 @@ def init_schema(db_path: str) -> None:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
         if "listings_new" not in columns:
             conn.execute("ALTER TABLE runs ADD COLUMN listings_new INTEGER")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(extracted_data)")}
+        if "extraction_error" not in columns:
+            conn.execute("ALTER TABLE extracted_data ADD COLUMN extraction_error TEXT")
+        if "location_override" not in columns:
+            conn.execute("ALTER TABLE extracted_data ADD COLUMN location_override TEXT")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(scores)")}
+        if "narrative_recommendation" not in columns:
+            conn.execute("ALTER TABLE scores ADD COLUMN narrative_recommendation TEXT")
 
     if _has_old_raw_listings_constraint(db_path):
         _migrate_raw_listings(db_path)
@@ -418,8 +429,9 @@ def insert_extracted(db_path: str, run_id: str, listing_id: str, data: dict) -> 
                 lease_term_years, holding_over, wault_years, tenant_name,
                 tenant_covenant, tenure_type, location_type, location_description,
                 vat_elected, vat_raw_text, vat_ambiguous, brochure_path,
-                extraction_model, extraction_confidence, t3_status, t3_notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                extraction_model, extraction_confidence, t3_status, t3_notes,
+                extraction_error, location_override
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             listing_id, run_id,
             data.get("passing_rent_pa"), data.get("rent_review_basis"),
@@ -435,18 +447,23 @@ def insert_extracted(db_path: str, run_id: str, listing_id: str, data: dict) -> 
             1 if data.get("vat_ambiguous") else 0,
             data.get("brochure_path"), data.get("extraction_model"),
             data.get("extraction_confidence"),
-            data.get("t3_status", "pass"), data.get("t3_notes")
+            data.get("t3_status", "pass"), data.get("t3_notes"),
+            data.get("extraction_error"), data.get("location_override")
         ))
 
 
 def get_t3_passes(db_path: str, run_id: str) -> list[dict]:
+    """
+    Listings for Tier 4: Tier 3 passes, and those whose extraction model
+    failed (Tier 4 sends these to manual check unless a hard check rejects them).
+    """
     conn = get_connection(db_path)
     rows = conn.execute("""
         SELECT r.*, e.*, ex.*
         FROM raw_listings r
         JOIN enriched_listings e ON r.listing_id = e.listing_id
         JOIN extracted_data ex ON r.listing_id = ex.listing_id
-        WHERE r.run_id = ? AND ex.t3_status = 'pass'
+        WHERE r.run_id = ? AND ex.t3_status IN ('pass', 'model_failed')
     """, (run_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -463,8 +480,8 @@ def insert_score(db_path: str, run_id: str, listing_id: str, data: dict) -> None
                 wault_flag, listed_flag, location_pass, residential_value_pass,
                 total_score, recommendation, headline, opportunity_summary,
                 key_risks, uplift_angles, dd_flags, narrative,
-                narrative_model, t4_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                narrative_model, narrative_recommendation, t4_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             listing_id, run_id,
             data.get("yield_on_guide"), data.get("yield_on_purchase"),
@@ -485,6 +502,7 @@ def insert_score(db_path: str, run_id: str, listing_id: str, data: dict) -> None
             json.dumps(data.get("dd_flags", [])),
             data.get("narrative"),
             data.get("narrative_model"),
+            data.get("narrative_recommendation"),
             data.get("t4_status", "pass")
         ))
 
@@ -498,7 +516,8 @@ def get_shortlist(db_path: str, run_id: str) -> list[dict]:
                e.epc_rating, ex.passing_rent_pa, ex.wault_years, ex.tenant_name,
                ex.vat_elected, ex.vat_raw_text, ex.vat_ambiguous,
                ex.tenure_type, ex.break_clause_date, ex.lease_expiry,
-               ex.location_type, ex.brochure_path,
+               ex.location_type, ex.brochure_path, ex.t3_status, ex.extraction_error,
+               ex.location_override,
                s.yield_on_guide, s.yield_on_purchase, s.total_score,
                s.recommendation, s.headline, s.opportunity_summary,
                s.key_risks, s.uplift_angles, s.dd_flags, s.narrative,
@@ -526,3 +545,24 @@ def is_seen_before(db_path: str, source_id: str, external_id: str,
     """, (source_id, external_id, exclude_run_id)).fetchone()
     conn.close()
     return row is not None
+
+
+def needs_t3_retry(db_path: str, source_id: str, external_id: str,
+                   exclude_run_id: str = None) -> bool:
+    """
+    True if this listing's latest Tier 3 result (in a run other than
+    exclude_run_id) is model_failed: --skip-seen then processes it again.
+    Runs where the listing never reached Tier 3 (e.g. dry runs) are ignored.
+    """
+    conn = get_connection(db_path)
+    row = conn.execute("""
+        SELECT ex.t3_status
+        FROM raw_listings r
+        JOIN extracted_data ex ON ex.listing_id = r.listing_id
+        JOIN runs ru ON ru.run_id = r.run_id
+        WHERE r.source_id = ? AND r.external_id = ? AND r.run_id IS NOT ?
+        ORDER BY ru.started_at DESC, r.fetched_at DESC
+        LIMIT 1
+    """, (source_id, external_id, exclude_run_id)).fetchone()
+    conn.close()
+    return row is not None and row["t3_status"] == "model_failed"
